@@ -11393,6 +11393,11 @@ def _write_exact_logical_excel_sheet(writer, df_in, sheet_name, title_txt="", ut
     f_sub_inr = wb.add_format({'bold': True, 'bg_color': '#E2E8F0', 'font_color': '#0F172A', 'border': 1, 'border_color': '#94A3B8', 'align': 'center', 'valign': 'vcenter', 'num_format': '₹#,##0'})
     f_sub_cpk = wb.add_format({'bold': True, 'bg_color': '#E2E8F0', 'font_color': '#0F172A', 'border': 1, 'border_color': '#94A3B8', 'align': 'center', 'valign': 'vcenter', 'num_format': '₹#,##0.00'})
     f_sub_pct = wb.add_format({'bold': True, 'bg_color': '#E2E8F0', 'font_color': '#0F172A', 'border': 1, 'border_color': '#94A3B8', 'align': 'center', 'valign': 'vcenter', 'num_format': '0.0%'})
+    f_gt_txt = wb.add_format({'bold': True, 'bg_color': '#1B365D', 'font_color': '#FFFFFF', 'border': 1, 'align': 'center', 'valign': 'vcenter'})
+    f_gt_int = wb.add_format({'bold': True, 'bg_color': '#1B365D', 'font_color': '#FFFFFF', 'border': 1, 'align': 'center', 'valign': 'vcenter', 'num_format': '#,##0'})
+    f_gt_inr = wb.add_format({'bold': True, 'bg_color': '#1B365D', 'font_color': '#FFFFFF', 'border': 1, 'align': 'center', 'valign': 'vcenter', 'num_format': '₹#,##0'})
+    f_gt_cpk = wb.add_format({'bold': True, 'bg_color': '#1B365D', 'font_color': '#FFFFFF', 'border': 1, 'align': 'center', 'valign': 'vcenter', 'num_format': '₹#,##0.00'})
+    f_gt_pct = wb.add_format({'bold': True, 'bg_color': '#1B365D', 'font_color': '#FFFFFF', 'border': 1, 'align': 'center', 'valign': 'vcenter', 'num_format': '0.0%'})
     cf_fail = wb.add_format({'bg_color': '#FDE8E8', 'font_color': '#9B1C1C', 'bold': True})
     cf_watch = wb.add_format({'bg_color': '#FEF3C7', 'font_color': '#92400E', 'bold': True})
     cf_star = wb.add_format({'bg_color': '#DEF7EC', 'font_color': '#03543F', 'bold': True})
@@ -11414,41 +11419,51 @@ def _write_exact_logical_excel_sheet(writer, df_in, sheet_name, title_txt="", ut
     u_dec = round(float(util_cutoff_pct) / 100.0, 4)
     c_lim = round(float(high_cpk_cutoff), 2)
 
+    has_gt_last = False
     for ri, (_, row) in enumerate(df.iterrows(), start=start_r):
-        ws.set_row(ri, 20)
         first_u = str(row.iloc[0]).strip().upper() if len(row) > 0 else ''
-        is_sub = first_u.startswith('↳') or str(row.get('Side', '')).strip().upper() == 'UP+DOWN' or first_u.endswith(' TOTAL')
+        is_gt = first_u in ('GRAND TOTAL', 'TOTAL', 'NETWORK TOTAL', 'TOTAL SAVINGS')
+        is_sub = (not is_gt) and (first_u.startswith('↳') or str(row.get('Side', '')).strip().upper() == 'UP+DOWN' or first_u.endswith(' TOTAL'))
+        ws.set_row(ri, 24 if is_gt else 20)
+        if is_gt and ri == start_r + len(df) - 1:
+            has_gt_last = True
+        _ft = f_gt_txt if is_gt else (f_sub_txt if is_sub else f_txt)
+        _fi = f_gt_int if is_gt else (f_sub_int if is_sub else f_int)
+        _fr = f_gt_inr if is_gt else (f_sub_inr if is_sub else f_inr)
+        _fc = f_gt_cpk if is_gt else (f_sub_cpk if is_sub else f_cpk)
+        _fp = f_gt_pct if is_gt else (f_sub_pct if is_sub else f_pct)
         for ci, col_name in enumerate(df.columns):
             val = row[col_name]
             c_low = str(col_name).lower()
             if pd.isna(val):
-                ws.write(ri, ci, "", f_sub_txt if is_sub else f_txt)
+                ws.write(ri, ci, "", _ft)
                 continue
             if isinstance(val, (int, float, np.integer, np.floating)) and not isinstance(val, bool):
                 num_v = float(val)
                 if 'cpk' in c_low:
-                    ws.write_number(ri, ci, num_v, f_sub_cpk if is_sub else f_cpk)
+                    ws.write_number(ri, ci, num_v, _fc)
                 elif 'cost' in c_low or 'rate' in c_low or 'saving' in c_low:
-                    ws.write_number(ri, ci, num_v, f_sub_inr if is_sub else f_inr)
+                    ws.write_number(ri, ci, num_v, _fr)
                 elif 'util' in c_low:
-                    ws.write_number(ri, ci, num_v / 100.0 if num_v > 2.0 else num_v, f_sub_pct if is_sub else f_pct)
+                    ws.write_number(ri, ci, num_v / 100.0 if num_v > 2.0 else num_v, _fp)
                 else:
-                    ws.write_number(ri, ci, num_v, f_sub_int if is_sub else f_int)
+                    ws.write_number(ri, ci, num_v, _fi)
                 continue
 
             s_val = str(val).strip()
             s_clean = s_val.replace(',', '').strip()
             if s_clean.startswith('₹') and re.match(r'^₹-?\d+(?:\.\d+)?$', s_clean):
                 num_v = float(s_clean[1:])
-                fmt_use = (f_sub_cpk if is_sub else f_cpk) if ('cpk' in c_low or '.' in s_clean) else (f_sub_inr if is_sub else f_inr)
+                fmt_use = _fc if ('cpk' in c_low or '.' in s_clean) else _fr
                 ws.write_number(ri, ci, num_v, fmt_use)
             elif s_clean.endswith('%') and re.match(r'^-?\d+(?:\.\d+)?%$', s_clean):
-                ws.write_number(ri, ci, float(s_clean[:-1]) / 100.0, f_sub_pct if is_sub else f_pct)
+                ws.write_number(ri, ci, float(s_clean[:-1]) / 100.0, _fp)
             else:
                 left_col = any(k in c_low for k in ('route', 'vendor', 'branch', 'recommendation', 'metric', 'action'))
-                ws.write(ri, ci, s_val, f_sub_txt if is_sub else (f_txt_l if left_col else f_txt))
+                ws.write(ri, ci, s_val, _ft if (is_gt or is_sub) else (f_txt_l if left_col else f_txt))
 
     last_r = start_r + len(df) - 1
+    filter_last_r = max(start_r, last_r - 1) if has_gt_last else last_r
     for ci, col_name in enumerate(df.columns):
         c_low = str(col_name).lower()
         max_l = max(len(str(col_name)), int(df.iloc[:, ci].fillna('').astype(str).str.len().max() or 8)) + 3
@@ -11467,13 +11482,65 @@ def _write_exact_logical_excel_sheet(writer, df_in, sheet_name, title_txt="", ut
             ws.conditional_format(start_r, ci, last_r, ci, {'type': 'text', 'criteria': 'containing', 'value': 'STAR', 'format': cf_star})
             ws.conditional_format(start_r, ci, last_r, ci, {'type': 'text', 'criteria': 'containing', 'value': 'Balanced', 'format': cf_star})
 
-    ws.autofilter(hdr_r, 0, last_r, max(len(df.columns) - 1, 0))
+    ws.autofilter(hdr_r, 0, filter_last_r, max(len(df.columns) - 1, 0))
     ws.freeze_panes(start_r, 0)
     ws.set_landscape()
     ws.fit_to_pages(1, 0)
     ws.repeat_rows(hdr_r)
     ws.set_margins(0.25, 0.25, 0.4, 0.4)
 
+
+
+
+
+def _format_raw_trips_for_excel(df_raw_in):
+    """Return clean, logically ordered Raw Trip DataFrame (Route Pair 1st + Capacity -> Vehicle Type) for Excel."""
+    if df_raw_in is None or df_raw_in.empty:
+        return pd.DataFrame()
+    rs = df_raw_in.copy()
+    if 'Route_Pair' not in rs.columns:
+        _od = rs.get('Final_Route', pd.Series('', index=rs.index)).apply(extract_orig_dest)
+        rs['Route_Pair'] = [f"{min(o, d)}-{max(o, d)}" for o, d in _od]
+    _wt = pd.to_numeric(rs.get('Wt', 0), errors='coerce').fillna(0.0)
+    _cost = pd.to_numeric(rs.get('Cost', 0), errors='coerce').fillna(0.0)
+    _cap = pd.to_numeric(rs.get('Cap', 0), errors='coerce').fillna(0.0)
+    _trp = pd.to_numeric(rs.get('Trips', 1), errors='coerce').fillna(1.0).clip(lower=1.0)
+    rs['_cpk_r'] = np.where(_wt > 0, _cost / _wt, 0.0).round(2)
+    rs['_util_r'] = np.where((_cap * _trp) > 0, _wt / (_cap * _trp), 0.0)
+    cols = [
+        'Route_Pair', 'Final_Route', '_cpk_r', 'Cost', '_util_r', 'Cap', 'VehType', 'Wt', 'Trips',
+        'Date', 'Vehicle No', 'Origin_RO', 'Dest_RO', 'Final_Type',
+        'ContractType', 'VehicleUsageType', 'VendorName', 'RefNumber'
+    ]
+    return rs[[c for c in cols if c in rs.columns]].rename(columns={
+        'Route_Pair': 'Route Pair', 'Final_Route': 'Route', '_cpk_r': 'CPK (₹/kg)', 'Cost': 'Trip Cost',
+        '_util_r': 'Util %', 'Cap': 'Capacity (kg)', 'Wt': 'Weight (kg)', 'VehType': 'Vehicle Type',
+        'Origin_RO': 'Origin RO', 'Dest_RO': 'Dest RO', 'Final_Type': 'Category'
+    }).reset_index(drop=True)
+
+
+def _format_raw_daily_for_excel(df_daily_in):
+    """Return clean, logically ordered Daily All-Work Raw DataFrame (MCD+OFD+PickUp+Co-Loader) for Excel."""
+    if df_daily_in is None or df_daily_in.empty:
+        return pd.DataFrame()
+    ds = df_daily_in.copy()
+    _wt = pd.to_numeric(ds.get('TotalWt', 0), errors='coerce').fillna(0.0)
+    _cost = pd.to_numeric(ds.get('TotalCost', 0), errors='coerce').fillna(0.0)
+    _cap = pd.to_numeric(ds.get('Cap', 0), errors='coerce').fillna(0.0)
+    ds['_cpk_d'] = np.where(_wt > 0, _cost / _wt, 0.0).round(2)
+    ds['_util_d'] = np.where(_cap > 0, _wt / _cap, 0.0)
+    cols = [
+        'Vehicle No', 'Date', '_cpk_d', 'TotalCost', '_util_d', 'Cap', 'VehType',
+        'TotalWt', 'MCDWt', 'OFDWt', 'PickupWt', 'ColoaderWt',
+        'Primary_Type', 'ContractType', 'Divisor_Days', 'RO_Clean', 'VendorBranch', 'VendorName', 'Routes_Covered'
+    ]
+    return ds[[c for c in cols if c in ds.columns]].rename(columns={
+        '_cpk_d': 'CPK (₹/kg)', 'TotalCost': 'Day Cost (₹)', '_util_d': 'Util %',
+        'Cap': 'Capacity (kg)', 'VehType': 'Vehicle Type', 'TotalWt': 'Total Wt (kg)',
+        'MCDWt': 'MCD Wt', 'OFDWt': 'OFD Wt', 'PickupWt': 'PickUp Wt', 'ColoaderWt': 'Co-Load Wt',
+        'Primary_Type': 'Category', 'Divisor_Days': 'Divisor', 'RO_Clean': 'RO',
+        'VendorBranch': 'Branch', 'VendorName': 'Vendor', 'Routes_Covered': 'Routes'
+    }).reset_index(drop=True)
 
 
 def build_ai_optimization_excel_bytes(df_ideas, scope_title, dur_label, high_cpk_cutoff=5.0):
@@ -11671,10 +11738,10 @@ def apply_live_cpk_overrides(df_raw_in, df_daily_in=None, overrides=None):
         df_r['Divisor_Days'] = np.where(_ct_up.eq('FIXED PER MONTH'), _div_r.astype(int), np.where(_ct_up.eq('FIXED PER DAY'), 1, 0))
         df_r['Cost'] = np.where(
             _ct_up.eq('FIXED PER MONTH'),
-            (df_r['ContractCost_Raw'] / _div_r) / _day_t,
+            ((df_r['ContractCost_Raw'] / _div_r) * df_r['Trips']) / _day_t,
             np.where(
                 _ct_up.eq('FIXED PER DAY'),
-                df_r['ContractCost_Raw'] / _day_t,
+                (df_r['ContractCost_Raw'] * df_r['Trips']) / _day_t,
                 df_r['ContractCost_Raw'] * df_r['Trips']
             )
         ).round(2)
@@ -11781,7 +11848,7 @@ def build_pair_updown_display_table(df_seg, util_cutoff_pct=60.0):
                 hi_d, hi_u = (d1, u1) if u1 >= u2 else (d2, u2)
                 lo_d, lo_u = (d2, u2) if u1 >= u2 else (d1, u1)
                 lo_grp = p_grp[p_grp['Direction'].eq(lo_d)]
-                empty_tonnes = max(0.0, (len(lo_grp) * cap_val - lo_grp['Wt'].sum()) / 1000.0)
+                empty_tonnes = max(0.0, (float(lo_grp['Trips'].sum()) * cap_val - float(lo_grp['Wt'].sum())) / 1000.0)
                 stats["backhaul_alerts"].append({
                     "Route Pair": pair, "Capacity (kg)": cap_val, "Vehicle Type": p_vtypes, "Origin RO": p_ros,
                     "Strong Leg": f"{hi_d} ({hi_u:.1f}%)", "Weak Backhaul": f"{lo_d} ({lo_u:.1f}%)",
@@ -11876,18 +11943,36 @@ def build_regional_feeder_daywise_table(df_daily_sub, df_raw_sub, util_cutoff_pc
     if df_daily_sub is None or df_daily_sub.empty:
         return pd.DataFrame()
 
-    rf_vehs = set()
-    if isinstance(df_raw_sub, pd.DataFrame) and not df_raw_sub.empty:
-        rf_m = df_raw_sub['Final_Type'].isin(['Regional LH', 'Feeder']) & df_raw_sub['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY'])
-        rf_vehs = set(df_raw_sub.loc[rf_m, 'Vehicle No'].unique())
-
     sub = df_daily_sub.copy()
-    if rf_vehs:
+    sub = sub[sub['Primary_Type'].isin(['Regional LH', 'Feeder']) & sub['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY'])].copy()
+    if isinstance(df_raw_sub, pd.DataFrame):
+        if df_raw_sub.empty:
+            return pd.DataFrame()
+        rf_m = df_raw_sub['Final_Type'].isin(['Regional LH', 'Feeder']) & df_raw_sub['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY'])
+        rf_vehs = set(df_raw_sub.loc[rf_m, 'Vehicle No'].dropna().astype(str).unique())
+        if not rf_vehs:
+            return pd.DataFrame()
         sub = sub[sub['Vehicle No'].isin(rf_vehs)].copy()
-    else:
-        sub = sub[sub['Primary_Type'].isin(['Regional LH', 'Feeder']) & sub['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY'])].copy()
     if sub.empty:
         return pd.DataFrame()
+
+    # Deduplicate to strict 1-row-per-(Vehicle No, Date) so Day_Cap = Active_Days * Cap is 100% exact
+    if 'VehType' not in sub.columns:
+        sub['VehType'] = '-'
+    sub = sub.groupby(['Zone', 'RO_Clean', 'VendorBranch', 'Vehicle No', 'Primary_Type', 'ContractType', 'Date'], dropna=False).agg(
+        VendorName=('VendorName', 'first'),
+        Divisor_Days=('Divisor_Days', 'max'),
+        Cap=('Cap', 'max'),
+        VehType=('VehType', lambda s: next((str(x).strip() for x in s.dropna() if str(x).strip() and str(x).strip() != '-'), '-')),
+        ContractCost=('ContractCost', 'max'),
+        MCDWt=('MCDWt', 'sum'),
+        OFDWt=('OFDWt', 'sum'),
+        PickupWt=('PickupWt', 'sum'),
+        ColoaderWt=('ColoaderWt', 'sum'),
+        TotalWt=('TotalWt', 'sum'),
+        TotalCost=('TotalCost', 'max'),
+        Routes_Covered=('Routes_Covered', 'first')
+    ).reset_index()
 
     if 'VehType' not in sub.columns:
         sub['VehType'] = '-'
@@ -11912,7 +11997,7 @@ def build_regional_feeder_daywise_table(df_daily_sub, df_raw_sub, util_cutoff_pc
     g['All_Util_Num'] = np.where(g['Day_Cap'] > 0, g['Total_Wt'] / g['Day_Cap'] * 100.0, 0.0)
     g['CPK_Num'] = np.where(g['Total_Wt'] > 0, g['Total_Cost'] / g['Total_Wt'], 0.0)
     g['Status'] = np.where(
-        g['All_Util_Num'] < util_cutoff_pct, '🔴 FAIL (<60%)',
+        g['All_Util_Num'] < util_cutoff_pct, f'🔴 FAIL (<{int(util_cutoff_pct)}%)',
         np.where(g['All_Util_Num'] >= 80.0, '🏆 STAR (≥80%)', '🟡 WATCH (60-80%)')
     )
     g = g.sort_values(by=['All_Util_Num', 'RO_Clean', 'VendorBranch', 'Vehicle No'], ascending=[True, True, True, True]).reset_index(drop=True)
@@ -12116,7 +12201,7 @@ def build_dynamic_ai_fleet_optimizer(df_raw_f, df_daily_f, util_cutoff_pct=60.0,
                 "Vehicle No": vno, "Route / Branch": grp['Final_Route'].iloc[0], "Rows Affected": len(grp),
                 "Current Value": f"{int(cap_v)} kg", "Fix Action": f"Override Capacity {int(cap_v)} → {nearest} kg in Tab 6"
             })
-    ov = df_raw_f[(df_raw_f['Cap'] > 0) & ((df_raw_f['Wt'] / df_raw_f['Cap']) > 1.50)]
+    ov = df_raw_f[(df_raw_f['Cap'] > 0) & ((df_raw_f['Wt'] / (df_raw_f['Cap'] * pd.to_numeric(df_raw_f.get('Trips', 1), errors='coerce').fillna(1.0).clip(lower=1.0))) > 1.50)]
     if not ov.empty:
         for (seg, vno, cap_v), grp in ov.groupby(['Final_Type', 'Vehicle No', 'Cap']):
             if len(grp) >= 3:
@@ -12272,9 +12357,20 @@ def build_dynamic_network_summary_table(df_raw_sub, df_daily_sub=None, group_mod
     # PART 2: Day-wise Regional & Feeder (Fixed Per Month / Fixed Per Day) — Accurate Cap = Active Days * Cap!
     if not dly.empty:
         d_rf = dly[dly['Primary_Type'].isin(['Regional LH', 'Feeder']) & dly['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY'])].copy()
-        if rf_day_vehs:
-            d_rf = d_rf[d_rf['Vehicle No'].isin(rf_day_vehs)].copy()
+        if isinstance(df_raw_sub, pd.DataFrame):
+            if rf_day_vehs:
+                d_rf = d_rf[d_rf['Vehicle No'].isin(rf_day_vehs)].copy()
+            else:
+                d_rf = d_rf.iloc[0:0].copy()
         if not d_rf.empty:
+            # Strict 1-row-per-(Vehicle No, Date) deduplication so Cap & Cost match Tab 4 Day-wise 100%
+            d_rf = d_rf.groupby(['Zone', 'RO_Clean', 'Vehicle No', 'Primary_Type', 'ContractType', 'Date'], dropna=False).agg(
+                VendorName=('VendorName', 'first'),
+                VehType=('VehType', 'first') if 'VehType' in d_rf.columns else ('Vehicle No', lambda s: '-'),
+                Cap=('Cap', 'max'),
+                TotalWt=('TotalWt', 'sum'),
+                TotalCost=('TotalCost', 'max')
+            ).reset_index()
             dp = pd.DataFrame({
                 '_zone': d_rf.get('Zone', pd.Series('UNKNOWN', index=d_rf.index)).fillna('UNKNOWN').astype(str).str.strip().str.upper(),
                 '_ro': d_rf.get('RO_Clean', pd.Series('UNKNOWN', index=d_rf.index)).fillna('UNKNOWN').astype(str).str.strip().str.upper(),
@@ -12746,25 +12842,13 @@ def build_avp_utilization_excel_bytes(
         if isinstance(_cat_ro_df, pd.DataFrame) and not _cat_ro_df.empty:
             _write_exact_logical_excel_sheet(writer, _cat_ro_df, '6C_Category_RO_Summary', f'Vehicle Category-wise RO Summary ({dur_label})', util_cutoff_pct, high_cpk_cutoff)
 
-        # 7. Matched Raw Data (Route Pair 1st Column + Exact Logical Sequence: Route Pair -> Route -> CPK -> Trip Cost -> Util % -> Capacity -> Weight -> Metadata)
-        if isinstance(df_raw_scope, pd.DataFrame) and not df_raw_scope.empty:
-            _rs = df_raw_scope.copy()
-            if 'Route_Pair' not in _rs.columns:
-                _od_rs = _rs.get('Final_Route', pd.Series('', index=_rs.index)).apply(extract_orig_dest)
-                _rs['Route_Pair'] = [f"{min(o, d)}-{max(o, d)}" for o, d in _od_rs]
-            _rs['_cpk_r'] = np.where(pd.to_numeric(_rs.get('Wt', 0), errors='coerce').fillna(0) > 0, pd.to_numeric(_rs.get('Cost', 0), errors='coerce').fillna(0) / pd.to_numeric(_rs.get('Wt', 0), errors='coerce').fillna(0), 0.0).round(2)
-            _rs['_util_r'] = np.where(pd.to_numeric(_rs.get('Cap', 0), errors='coerce').fillna(0) > 0, pd.to_numeric(_rs.get('Wt', 0), errors='coerce').fillna(0) / pd.to_numeric(_rs.get('Cap', 0), errors='coerce').fillna(0), 0.0)
-            raw_clean_cols = [
-                'Route_Pair', 'Final_Route', '_cpk_r', 'Cost', '_util_r', 'Cap', 'VehType', 'Wt',
-                'Date', 'Vehicle No', 'Origin_RO', 'Dest_RO', 'Final_Type',
-                'ContractType', 'VehicleUsageType', 'VendorName', 'RefNumber'
-            ]
-            df_raw_clean = _rs[[c for c in raw_clean_cols if c in _rs.columns]].rename(columns={
-                'Route_Pair': 'Route Pair', 'Final_Route': 'Route', '_cpk_r': 'CPK (₹/kg)', 'Cost': 'Trip Cost',
-                '_util_r': 'Util %', 'Cap': 'Capacity (kg)', 'Wt': 'Weight (kg)', 'VehType': 'Vehicle Type',
-                'Origin_RO': 'Origin RO', 'Dest_RO': 'Dest RO', 'Final_Type': 'Category'
-            }).reset_index(drop=True)
+        # 7. Matched Raw Trip Data + 7B. Matched Daily All-Work Raw Data (for 100% Audit & Cross-Check!)
+        df_raw_clean = _format_raw_trips_for_excel(df_raw_scope)
+        if not df_raw_clean.empty:
             _write_exact_logical_excel_sheet(writer, df_raw_clean, '7_Matched_Raw_Data', 'Matched Raw Trip Data (Route Pair First)', util_cutoff_pct, high_cpk_cutoff)
+        df_daily_clean = _format_raw_daily_for_excel(df_daily_scope)
+        if not df_daily_clean.empty:
+            _write_exact_logical_excel_sheet(writer, df_daily_clean, '7B_Matched_Daily_Raw', 'Matched Daily All-Work Raw Data (Regional/Feeder/OFD)', util_cutoff_pct, high_cpk_cutoff)
 
         # ---------------------------------------------------------
         # POPULATE 0_Executive_Dashboard WITH LIVE CROSS-SHEET FORMULAS + NATIVE EXCEL 2013 CHART
@@ -13043,6 +13127,11 @@ def render_network_utilization_v2(data):
                 m_qd = df_df.astype(str).apply(lambda c: c.str.contains(q_txt, case=False, regex=False, na=False)).any(axis=1)
                 df_df = df_df[m_qd]
 
+    # Sync df_df (Daily All-Work) with df_rf whenever any trip-level filter (Dest RO, Origin/Dest Branch, Route Pair, Usage Type) is active
+    if not df_df.empty and any(x != "ALL" for x in (sel_dro, sel_orig, sel_dest, sel_pair, sel_use)):
+        _kept_v_sync = set(df_rf['Vehicle No'].dropna().astype(str).unique())
+        df_df = df_df[df_df['Vehicle No'].isin(_kept_v_sync)].copy()
+
     # Pre-compute segment views
     nat_raw = df_rf[df_rf['Final_Type'].eq('National LH')].copy()
     zon_raw = df_rf[df_rf['Final_Type'].eq('Zonal LH')].copy()
@@ -13062,8 +13151,7 @@ def render_network_utilization_v2(data):
         # Rebuild filtered df_rf so Overview KPIs, Category Summary & 7_Matched_Raw_Data only contain matching records
         _rf_day_vehs_kept = set(rf_daywise['Vehicle No'].astype(str).unique().tolist()) if not rf_daywise.empty else set()
         _rf_md_raw = df_rf[df_rf['Final_Type'].isin(['Regional LH', 'Feeder']) & df_rf['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY']) & df_rf['Vehicle No'].isin(_rf_day_vehs_kept)]
-        _other_raw = df_rf[~df_rf['Final_Type'].isin(['National LH', 'Zonal LH', 'Regional LH', 'Feeder'])]
-        df_rf = pd.concat([nat_raw, zon_raw, rf_trip_raw, _rf_md_raw, _other_raw], ignore_index=True)
+        df_rf = pd.concat([nat_raw, zon_raw, rf_trip_raw, _rf_md_raw], ignore_index=True)
 
     df_ideas, df_rdb, df_rdr, df_aud = build_dynamic_ai_fleet_optimizer(df_rf, df_df, util_cut, cpk_cut)
     filter_tag_str = f" · Underutil: {sel_underutil}" if sel_underutil != "ALL" else ""
@@ -13107,17 +13195,23 @@ def render_network_utilization_v2(data):
         if not df_sum_tbl.empty:
             render_centered_html_table(df_sum_tbl, height=min(380, 75 + 32 * len(df_sum_tbl)), show_grand_total=False, csv_filename=f"{panel_key}_Summary.csv")
             _sx_sig = (panel_key, pick_grp, dur_lbl, sel_underutil, sel_cat, len(df_sum_tbl), int(round(kpi['total_cost'])))
-            if g_c2.button(f"📥 Prepare Summary Excel", key=f"{panel_key}_prep_sum_xl", use_container_width=True):
+            if g_c2.button(f"📥 Prepare Summary + Raw Excel", key=f"{panel_key}_prep_sum_xl", use_container_width=True):
                 _sbuf = io.BytesIO()
                 with pd.ExcelWriter(_sbuf, engine='xlsxwriter') as _sw:
-                    _write_exact_logical_excel_sheet(_sw, df_sum_tbl, "Dynamic_Summary", f"{seg_title} — {pick_grp} Summary ({dur_lbl}{filter_tag_str})", util_cut, cpk_cut)
+                    _write_exact_logical_excel_sheet(_sw, df_sum_tbl, "1_Dynamic_Summary", f"{seg_title} — {pick_grp} Summary ({dur_lbl}{filter_tag_str})", util_cut, cpk_cut)
                     if show_cat_modes:
                         _cz, _ = build_dynamic_network_summary_table(sub_raw, sub_daily, "Zone × Vehicle Category", util_cutoff_pct=util_cut)
                         _cr, _ = build_dynamic_network_summary_table(sub_raw, sub_daily, "RO × Vehicle Category", util_cutoff_pct=util_cut)
                         if not _cz.empty:
-                            _write_exact_logical_excel_sheet(_sw, _cz, "Zone_x_Category", f"Zone × Vehicle Category Summary ({dur_lbl}{filter_tag_str})", util_cut, cpk_cut)
+                            _write_exact_logical_excel_sheet(_sw, _cz, "2_Zone_x_Category", f"Zone × Vehicle Category Summary ({dur_lbl}{filter_tag_str})", util_cut, cpk_cut)
                         if not _cr.empty:
-                            _write_exact_logical_excel_sheet(_sw, _cr, "RO_x_Category", f"RO × Vehicle Category Summary ({dur_lbl}{filter_tag_str})", util_cut, cpk_cut)
+                            _write_exact_logical_excel_sheet(_sw, _cr, "3_RO_x_Category", f"RO × Vehicle Category Summary ({dur_lbl}{filter_tag_str})", util_cut, cpk_cut)
+                    _raw_t_ex = _format_raw_trips_for_excel(sub_raw)
+                    if not _raw_t_ex.empty:
+                        _write_exact_logical_excel_sheet(_sw, _raw_t_ex, "Raw_Trip_Data", f"{seg_title} — Matched Raw Trip Data ({dur_lbl}{filter_tag_str})", util_cut, cpk_cut)
+                    _raw_d_ex = _format_raw_daily_for_excel(sub_daily)
+                    if not _raw_d_ex.empty:
+                        _write_exact_logical_excel_sheet(_sw, _raw_d_ex, "Raw_Daily_AllWork", f"{seg_title} — Matched Daily All-Work Raw Data ({dur_lbl}{filter_tag_str})", util_cut, cpk_cut)
                 st.session_state[f"_{panel_key}_sum_xl"] = (_sx_sig, _sbuf.getvalue())
             if isinstance(st.session_state.get(f"_{panel_key}_sum_xl"), tuple) and st.session_state[f"_{panel_key}_sum_xl"][0] == _sx_sig:
                 g_c3.download_button(
@@ -13160,12 +13254,12 @@ def render_network_utilization_v2(data):
     # =========================================================
     if active_nu_tab == 'tab_ov':
         nz_comb = df_rf[df_rf['Final_Type'].isin(['National LH', 'Zonal LH'])]
-        nz_trips = int(nz_comb['Trips'].sum()) if not nz_comb.empty else 0
-        nz_wt = float(nz_comb['Wt'].sum()) if not nz_comb.empty else 0.0
-        nz_cap = float((nz_comb['Cap'] * nz_comb['Trips']).sum()) if not nz_comb.empty else 0.0
-        nz_cost = float(nz_comb['Cost'].sum()) if not nz_comb.empty else 0.0
-        nz_util = (nz_wt / nz_cap * 100.0) if nz_cap > 0 else 0.0
-        nz_cpk = (nz_cost / nz_wt) if nz_wt > 0 else 0.0
+        _, _ov_kpi = build_dynamic_network_summary_table(df_rf, df_df, group_mode="Vehicle Category", util_cutoff_pct=util_cut)
+        _ov_units = int(_ov_kpi['trips_days'])
+        _ov_wt = float(_ov_kpi['total_wt'])
+        _ov_cost = float(_ov_kpi['total_cost'])
+        _ov_util = float(_ov_kpi['util_pct'])
+        _ov_cpk = float(_ov_kpi['cpk'])
 
         tot_rt_under = nat_stats['both_under'] + zon_stats['both_under']
         tot_one_side = nat_stats['one_side_util'] + zon_stats['one_side_util']
@@ -13173,11 +13267,11 @@ def render_network_utilization_v2(data):
         tot_ai_sav = float(pd.to_numeric(df_ideas['Est. Monthly Saving'], errors='coerce').fillna(0).sum()) if not df_ideas.empty else 0.0
 
         k1, k2, k3, k4, k5, k6 = st.columns(6)
-        k1.metric("Nat + Zon Trips", f"{nz_trips:,}")
-        k2.metric("Carried Weight", f"{nz_wt/1000:,.1f} MT")
-        k3.metric("Total Cost", f"₹{nz_cost/1e7:.2f} Cr")
-        k4.metric("Weighted Util %", f"{nz_util:.1f}%", delta="🏆 STAR" if nz_util >= 80 else ("🔴 FAIL" if nz_util < util_cut else "🟡 WATCH"), delta_color="off")
-        k5.metric("Weighted CPK", f"₹{nz_cpk:.2f}/kg")
+        k1.metric("Trips / Active Days", f"{_ov_units:,}")
+        k2.metric("Carried Weight", f"{_ov_wt/1000:,.1f} MT")
+        k3.metric("Total Cost", f"₹{_ov_cost/1e7:.2f} Cr" if _ov_cost >= 1e7 else f"₹{_ov_cost/1e5:.2f} L")
+        k4.metric("Weighted Util %", f"{_ov_util:.1f}%", delta="🏆 STAR" if _ov_util >= 80 else ("🔴 FAIL" if _ov_util < util_cut else "🟡 WATCH"), delta_color="off")
+        k5.metric("Weighted CPK", f"₹{_ov_cpk:.2f}/kg")
         k6.metric("🤖 AI Saving Scope", f"₹{tot_ai_sav/1e5:.1f} L/mo", delta=f"{len(df_ideas)} ideas", delta_color="off")
 
         u1, u2, u3, u4 = st.columns(4)
@@ -13245,19 +13339,24 @@ def render_network_utilization_v2(data):
             if not qa_pick.startswith("--"):
                 if qa_mode == "Route Pair":
                     q_sub = df_rf[df_rf['Route_Pair'].eq(qa_pick)]
+                    q_sub_d = df_df[df_df['Vehicle No'].isin(set(q_sub['Vehicle No'].unique()))] if (not df_df.empty and not q_sub.empty) else pd.DataFrame()
                 elif qa_mode == "Origin RO":
                     q_sub = df_rf[df_rf['Origin_RO'].eq(qa_pick)]
+                    q_sub_d = df_df[df_df['RO_Clean'].eq(qa_pick)] if not df_df.empty else pd.DataFrame()
                 elif qa_mode == "Vendor":
                     q_sub = df_rf[df_rf['VendorName'].eq(qa_pick)]
+                    q_sub_d = df_df[df_df['VendorName'].eq(qa_pick)] if not df_df.empty else pd.DataFrame()
                 else:
                     q_sub = df_rf[df_rf['Vehicle No'].eq(qa_pick)]
+                    q_sub_d = df_df[df_df['Vehicle No'].eq(qa_pick)] if not df_df.empty else pd.DataFrame()
 
-                q_trp = int(q_sub['Trips'].sum()) if not q_sub.empty else 0
-                q_wt = float(q_sub['Wt'].sum()) if not q_sub.empty else 0.0
-                q_cap = float((q_sub['Cap'] * q_sub['Trips']).sum()) if not q_sub.empty else 0.0
-                q_cost = float(q_sub['Cost'].sum()) if not q_sub.empty else 0.0
-                q_u = (q_wt / q_cap * 100.0) if q_cap > 0 else 0.0
-                q_cpk = (q_cost / q_wt) if q_wt > 0 else 0.0
+                _, _qk = build_dynamic_network_summary_table(q_sub, q_sub_d, group_mode="Vehicle Category", util_cutoff_pct=util_cut)
+                q_trp = int(_qk['trips_days'])
+                q_wt = float(_qk['total_wt'])
+                q_cap = float(_qk['total_cap'])
+                q_cost = float(_qk['total_cost'])
+                q_u = float(_qk['util_pct'])
+                q_cpk = float(_qk['cpk'])
                 verdict = "🏆 STAR ACHIEVEMENT" if q_u >= 80 else ("🔴 FAILURE (<60%)" if q_u < util_cut else "🟡 WATCH (60-80%)")
 
                 # Check matching AI idea for instant spoken action
@@ -13541,6 +13640,12 @@ def render_network_utilization_v2(data):
                         _write_exact_logical_excel_sheet(_rfw, rf_daywise.drop(columns=['_num_util', '_num_mcd_util', '_num_cost', '_num_rate', '_num_wt', '_num_cpk'], errors='ignore'), "Daywise_Fixed_Month_Day", f"Regional & Feeder Day-wise ({dur_lbl})", util_cut, cpk_cut)
                     if not rf_trip_updown.empty:
                         _write_exact_logical_excel_sheet(_rfw, _clean_ui_ud(rf_trip_updown), "Tripwise_UP_DOWN", f"Regional & Feeder Trip-wise UP/DOWN ({dur_lbl})", util_cut, cpk_cut)
+                    _rf_d_raw_ex = _format_raw_daily_for_excel(_rf_all_dly)
+                    if not _rf_d_raw_ex.empty:
+                        _write_exact_logical_excel_sheet(_rfw, _rf_d_raw_ex, "Raw_Daily_AllWork", f"Regional & Feeder — Daily All-Work Raw ({dur_lbl}{filter_tag_str})", util_cut, cpk_cut)
+                    _rf_t_raw_ex = _format_raw_trips_for_excel(_rf_all_raw)
+                    if not _rf_t_raw_ex.empty:
+                        _write_exact_logical_excel_sheet(_rfw, _rf_t_raw_ex, "Raw_MCD_Trips", f"Regional & Feeder — MCD Trip Raw ({dur_lbl}{filter_tag_str})", util_cut, cpk_cut)
                 st.session_state["_nu_rf_xl_cache"] = (_rfx_sig, _rfbuf.getvalue())
         if isinstance(st.session_state.get("_nu_rf_xl_cache"), tuple) and st.session_state["_nu_rf_xl_cache"][0] == _rfx_sig:
             _rfx2.download_button(
@@ -13590,6 +13695,10 @@ def render_network_utilization_v2(data):
                         if not df_rdb.empty: _write_exact_logical_excel_sheet(_fw, df_rdb, "Branch_Rate_Disparity", f"Same-Branch Rate Disparity ({dur_lbl})", util_cut, cpk_cut)
                         if not df_rdr.empty: _write_exact_logical_excel_sheet(_fw, df_rdr, "Route_Rate_Disparity", f"Same-Route Rate Disparity ({dur_lbl})", util_cut, cpk_cut)
                         if not df_aud.empty: _write_exact_logical_excel_sheet(_fw, df_aud, "Data_Quality_Audit", f"Data Quality Audit ({dur_lbl})", util_cut, cpk_cut)
+                        _fl_t_ex = _format_raw_trips_for_excel(df_rf)
+                        if not _fl_t_ex.empty: _write_exact_logical_excel_sheet(_fw, _fl_t_ex, "Raw_Trip_Data", f"Filtered Scope Raw Trip Data ({dur_lbl}{filter_tag_str})", util_cut, cpk_cut)
+                        _fl_d_ex = _format_raw_daily_for_excel(df_df)
+                        if not _fl_d_ex.empty: _write_exact_logical_excel_sheet(_fw, _fl_d_ex, "Raw_Daily_AllWork", f"Filtered Scope Daily Raw Data ({dur_lbl}{filter_tag_str})", util_cut, cpk_cut)
                     st.session_state["_nu_flg_xl_cache"] = (_flx_sig, _fbuf.getvalue())
             if isinstance(st.session_state.get("_nu_flg_xl_cache"), tuple) and st.session_state["_nu_flg_xl_cache"][0] == _flx_sig:
                 _flx2.download_button(
@@ -13654,8 +13763,7 @@ def render_network_utilization_v2(data):
             avp_rfd, avp_daily = _filter_rf_daywise_by_underutil(avp_rfd, avp_daily, avp_underutil, util_cut)
             _avp_md_v = set(avp_rfd['Vehicle No'].astype(str).unique().tolist()) if not avp_rfd.empty else set()
             _avp_md_r = avp_raw[avp_raw['Final_Type'].isin(['Regional LH', 'Feeder']) & avp_raw['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY']) & avp_raw['Vehicle No'].isin(_avp_md_v)]
-            _avp_oth_r = avp_raw[~avp_raw['Final_Type'].isin(['National LH', 'Zonal LH', 'Regional LH', 'Feeder'])]
-            avp_raw = pd.concat([_avp_nat_raw, _avp_zon_raw, _avp_rft_raw, _avp_md_r, _avp_oth_r], ignore_index=True)
+            avp_raw = pd.concat([_avp_nat_raw, _avp_zon_raw, _avp_rft_raw, _avp_md_r], ignore_index=True)
         avp_ideas, avp_rdb, avp_rdr, avp_aud = build_dynamic_ai_fleet_optimizer(avp_raw, avp_daily, util_cut, cpk_cut)
 
         _avp_tot_c = float(avp_daily['TotalCost'].sum()) if not avp_daily.empty else float(avp_raw['Cost'].sum())
