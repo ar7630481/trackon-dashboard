@@ -4659,11 +4659,16 @@ def _parse_mixed_date_series(series):
         return pd.Series(dtype='datetime64[ns]')
     s = series.copy()
     if pd.api.types.is_datetime64_any_dtype(s):
-        return s.astype('datetime64[ns]')
+        try:
+            s_valid = s.where((s.dt.year >= 1900) & (s.dt.year <= 2100))
+            return s_valid.astype('datetime64[ns]')
+        except Exception:
+            return pd.Series(pd.NaT, index=s.index, dtype='datetime64[ns]')
 
     txt = s.fillna('').astype(str).str.strip()
-    txt = txt.str.replace(r'([-/\s])00(\d{2})(?=$|\s)', r'\g<1>20\2', regex=True)
-    txt = txt.str.replace(r'([-/\s])000(\d)(?=$|\s)', r'\g<1>202\2', regex=True)
+    # Auto-heal common year typos like 30-06-0026 -> 30-06-2026, 31-08-0006 -> 31-08-2026, 206-04-30 -> 2026-04-30
+    txt = txt.str.replace(r'([-/\s])00(\d{2})(?=\$|\s)', r'\g<1>20\2', regex=True)
+    txt = txt.str.replace(r'([-/\s])000(\d)(?=\$|\s)', r'\g<1>202\2', regex=True)
     txt = txt.str.replace(r'^20(\d)-', r'202\1-', regex=True)
 
     def _safe_to_ns(str_slice, **kwargs):
@@ -4700,6 +4705,63 @@ def _parse_mixed_date_series(series):
                 num[valid_num], unit='D', origin='1899-12-30', errors='coerce'
             ).astype('datetime64[ns]')
     return out
+
+
+def get_processed_data_cached(file_timestamps):
+    data_for_export = {}
+    
+    ro_zone_map = {}
+    branch_to_ro_map = {}
+    branch_to_zone_map = {}
+    
+    if os.path.exists(FILE_MAP["BRANCH_MASTER"]):
+        try:
+            xl_brn = pd.ExcelFile(FILE_MAP["BRANCH_MASTER"], engine=_fast_excel_engine())
+            sheet_to_read = "Sheet1" if "Sheet1" in xl_brn.sheet_names else xl_brn.sheet_names[0]
+            df_brn_master = xl_brn.parse(sheet_to_read)
+            df_brn_master.columns = df_brn_master.columns.astype(str).str.strip()
+            
+            brn_col_m = next((c for c in df_brn_master.columns if 'branchcode' in c.lower().replace(' ', '')), 'RPTBranchcode')
+            ro_col_m = next((c for c in df_brn_master.columns if 'rptro' in c.lower().replace(' ', '')), 'RPTRO')
+            zone_col_m = next((c for c in df_brn_master.columns if 'zone' in c.lower().replace(' ', '')), 'Zone')
+            
+            df_brn_master['BRN_CLEAN'] = df_brn_master[brn_col_m].astype(str).str.strip().str.upper()
+            df_brn_master['RO_CLEAN'] = df_brn_master[ro_col_m].astype(str).str.strip().str.upper()
+            df_brn_master['ZONE_CLEAN'] = df_brn_master[zone_col_m].astype(str).str.strip().str.upper()
+            
+            valid_brn = df_brn_master[
+                (~df_brn_master['RO_CLEAN'].isin(['', 'NAN', 'NONE']))
+                & (~df_brn_master['BRN_CLEAN'].isin(['', 'NAN', 'NONE']))
+            ]
+            ro_zone_map = valid_brn.drop_duplicates(subset=['RO_CLEAN']).set_index('RO_CLEAN')['ZONE_CLEAN'].to_dict()
+            
+            unique_branches = valid_brn.drop_duplicates(subset=['BRN_CLEAN'])
+            branch_to_ro_map = unique_branches.set_index('BRN_CLEAN')['RO_CLEAN'].to_dict()
+            branch_to_zone_map = unique_branches.set_index('BRN_CLEAN')['ZONE_CLEAN'].to_dict()
+        except Exception as e:
+            logging.warning(f"Branch master read warning: {e}")
+
+    # Overlay permanent website Custom Branch -> RO overrides (always persists across file refreshes)
+    for c_brn, c_info in load_custom_branch_ro_map().items():
+        c_ro = c_info.get('ro', '').strip().upper()
+        c_zn = c_info.get('zone', '').strip().upper()
+        if c_ro:
+            branch_to_ro_map[c_brn] = c_ro
+            if c_zn:
+                branch_to_zone_map[c_brn] = c_zn
+                ro_zone_map.setdefault(c_ro, c_zn)
+            elif c_ro in ro_zone_map:
+                branch_to_zone_map[c_brn] = ro_zone_map[c_ro]
+
+    # --- MODULE 0: PAYMENT DATA ---
+    if os.path.exists(FILE_MAP["PAYMENT"]):
+        df_pay = read_payment_sheet_cached(FILE_MAP["PAYMENT"], file_version(FILE_MAP["PAYMENT"]), "Report")
+        df_pay.columns = df_pay.columns.astype(str).str.strip().str.upper().str.replace(" ", "").str.replace("_", "")
+        
+        rename_dict = {}
+        for col in df_pay.columns:
+            if 'ROSELECTION' in col: rename_dict[col] = 'RO Name'
+            elif 'CATEGORY' in col: rename_dict[col] = 'Category'
 # === [MODULE_END: Data Processing Engine] ===
 
 # ==========================================
