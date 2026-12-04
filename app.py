@@ -2189,9 +2189,10 @@ def detect_raw_file_slot(uploaded_file):
             return "VEHICLE_MASTER_RF"
         return "VEHICLE_MASTER_NZ"
 
-    # 2. Filename fallback detection
+    # 2. Filename fallback detection (guarded so non-payment files never overwrite real Payment data)
     if any(k in fname for k in ['all_data', 'payment', 'invoice', 'bill']):
-        return "PAYMENT"
+        if not hdrs_norm or bool(hdrs_norm & {'invoiceid', 'billno', 'billnumber', 'pendingwith', 'roselection', 'baseamount', 'vendorname', 'status'}):
+            return "PAYMENT"
     if any(k in fname for k in ['legwise', 'leg_wise', 'leg-wise']):
         return "LEGWISE"
     if any(k in fname for k in ['route_master', 'routemaster', 'routepath', 'schedule']):
@@ -2626,33 +2627,58 @@ def read_payment_sheet_cached(path, signature, sheet_name):
 
 
 def _parse_mixed_date_series(series):
-    """Parse mixed DD-MM-YYYY, ISO YYYY-MM-DD, datetime, and Excel serial dates with zero false NaTs."""
+    """Parse mixed DD-MM-YYYY, ISO YYYY-MM-DD, datetime, and Excel serial dates safely (zero OutOfBoundsDatetime)."""
     if series is None or len(series) == 0:
         return pd.Series(dtype='datetime64[ns]')
     s = series.copy()
     if pd.api.types.is_datetime64_any_dtype(s):
-        return s
+        try:
+            s_valid = s.where((s.dt.year >= 1900) & (s.dt.year <= 2100))
+            return s_valid.astype('datetime64[ns]')
+        except Exception:
+            return pd.Series(pd.NaT, index=s.index, dtype='datetime64[ns]')
+
     txt = s.fillna('').astype(str).str.strip()
+    # Auto-heal common year typos: 30-06-0026 -> 30-06-2026, 31-08-0006 -> 31-08-2026, 206-04-30 -> 2026-04-30
+    txt = txt.str.replace(r'([-/\s])00(\d{2})(?=$|\s)', r'\g<1>20\2', regex=True)
+    txt = txt.str.replace(r'([-/\s])000(\d)(?=$|\s)', r'\g<1>202\2', regex=True)
+    txt = txt.str.replace(r'^20(\d)-', r'202\1-', regex=True)
+
+    def _safe_to_ns(str_slice, **kwargs):
+        try:
+            parsed = pd.to_datetime(str_slice, errors='coerce', **kwargs)
+        except TypeError:
+            kwargs.pop('format', None)
+            parsed = pd.to_datetime(str_slice, errors='coerce', **kwargs)
+        except Exception:
+            parsed = pd.Series(pd.NaT, index=str_slice.index, dtype='datetime64[ns]')
+        if not pd.api.types.is_datetime64_any_dtype(parsed):
+            parsed = pd.to_datetime(parsed, errors='coerce')
+        try:
+            parsed = parsed.where((parsed.dt.year >= 1900) & (parsed.dt.year <= 2100))
+            return parsed.astype('datetime64[ns]')
+        except Exception:
+            return pd.Series(pd.NaT, index=str_slice.index, dtype='datetime64[ns]')
+
     iso_mask = txt.str.match(r'^\d{4}-\d{2}-\d{2}')
     out = pd.Series(pd.NaT, index=s.index, dtype='datetime64[ns]')
     if iso_mask.any():
-        try:
-            out.loc[iso_mask] = pd.to_datetime(txt.loc[iso_mask], format='mixed', yearfirst=True, errors='coerce')
-        except TypeError:
-            out.loc[iso_mask] = pd.to_datetime(txt.loc[iso_mask], yearfirst=True, errors='coerce')
+        out.loc[iso_mask] = _safe_to_ns(txt.loc[iso_mask], format='mixed', yearfirst=True)
+
     rem = ~iso_mask & txt.ne('') & ~txt.str.lower().isin(['nan', 'none', 'nat'])
     if rem.any():
-        try:
-            out.loc[rem] = pd.to_datetime(txt.loc[rem], dayfirst=True, format='mixed', errors='coerce')
-        except TypeError:
-            out.loc[rem] = pd.to_datetime(txt.loc[rem], dayfirst=True, errors='coerce')
+        out.loc[rem] = _safe_to_ns(txt.loc[rem], dayfirst=True, format='mixed')
+
     still_nat = out.isna() & rem
     if still_nat.any():
         num = pd.to_numeric(txt.loc[still_nat], errors='coerce')
         valid_num = num.between(20000, 80000)
         if valid_num.any():
-            out.loc[num[valid_num].index] = pd.to_datetime(num[valid_num], unit='D', origin='1899-12-30')
+            out.loc[num[valid_num].index] = pd.to_datetime(
+                num[valid_num], unit='D', origin='1899-12-30', errors='coerce'
+            ).astype('datetime64[ns]')
     return out
+
 
 def resolve_invoice_month_from_period(sd_s, ed_s, inv_s, sub_s):
     """
@@ -4653,60 +4679,6 @@ def generate_vip_executive_report_to_disk(data_dict, output_path=None):
 # ==========================================
 # Removed ttl=3600 so data never disappears automatically while browser is open
 # === [MODULE_START: Data Processing Engine] ===
-def _parse_mixed_date_series(series):
-    """Parse mixed DD-MM-YYYY, ISO YYYY-MM-DD, datetime, and Excel serial dates safely (zero OutOfBoundsDatetime)."""
-    if series is None or len(series) == 0:
-        return pd.Series(dtype='datetime64[ns]')
-    s = series.copy()
-    if pd.api.types.is_datetime64_any_dtype(s):
-        try:
-            s_valid = s.where((s.dt.year >= 1900) & (s.dt.year <= 2100))
-            return s_valid.astype('datetime64[ns]')
-        except Exception:
-            return pd.Series(pd.NaT, index=s.index, dtype='datetime64[ns]')
-
-    txt = s.fillna('').astype(str).str.strip()
-    # Auto-heal common year typos like 30-06-0026 -> 30-06-2026, 31-08-0006 -> 31-08-2026, 206-04-30 -> 2026-04-30
-    txt = txt.str.replace(r'([-/\s])00(\d{2})(?=$|\s)', r'\g<1>20\2', regex=True)
-    txt = txt.str.replace(r'([-/\s])000(\d)(?=$|\s)', r'\g<1>202\2', regex=True)
-    txt = txt.str.replace(r'^20(\d)-', r'202\1-', regex=True)
-
-    def _safe_to_ns(str_slice, **kwargs):
-        try:
-            parsed = pd.to_datetime(str_slice, errors='coerce', **kwargs)
-        except TypeError:
-            kwargs.pop('format', None)
-            parsed = pd.to_datetime(str_slice, errors='coerce', **kwargs)
-        except Exception:
-            parsed = pd.Series(pd.NaT, index=str_slice.index, dtype='datetime64[ns]')
-        if not pd.api.types.is_datetime64_any_dtype(parsed):
-            parsed = pd.to_datetime(parsed, errors='coerce')
-        try:
-            parsed = parsed.where((parsed.dt.year >= 1900) & (parsed.dt.year <= 2100))
-            return parsed.astype('datetime64[ns]')
-        except Exception:
-            return pd.Series(pd.NaT, index=str_slice.index, dtype='datetime64[ns]')
-
-    iso_mask = txt.str.match(r'^\d{4}-\d{2}-\d{2}')
-    out = pd.Series(pd.NaT, index=s.index, dtype='datetime64[ns]')
-    if iso_mask.any():
-        out.loc[iso_mask] = _safe_to_ns(txt.loc[iso_mask], format='mixed', yearfirst=True)
-
-    rem = ~iso_mask & txt.ne('') & ~txt.str.lower().isin(['nan', 'none', 'nat'])
-    if rem.any():
-        out.loc[rem] = _safe_to_ns(txt.loc[rem], dayfirst=True, format='mixed')
-
-    still_nat = out.isna() & rem
-    if still_nat.any():
-        num = pd.to_numeric(txt.loc[still_nat], errors='coerce')
-        valid_num = num.between(20000, 80000)
-        if valid_num.any():
-            out.loc[num[valid_num].index] = pd.to_datetime(
-                num[valid_num], unit='D', origin='1899-12-30', errors='coerce'
-            ).astype('datetime64[ns]')
-    return out
-
-
 def get_processed_data_cached(file_timestamps):
     data_for_export = {}
     
@@ -5339,7 +5311,7 @@ def process_all_data():
         mon_sig = ("mon_sheets_v5", file_version(FILE_MAP["FINAL_OUTPUT"]))
         _save_disk_pkl_cache(os.path.join(DATA_DIR, ".monitoring_sheets_fast_cache.pkl"), mon_sig, data_for_export)
 
-        # Clear stale caches & stuck payment filters dynamically
+        # Clear stale caches
         st.session_state.pop('_dashboard_cache', None)
         st.session_state.pop('_dashboard_page_cache', None)
         st.session_state.pop('_pay_prepared_frame_cache_v5', None)
@@ -5353,7 +5325,8 @@ def process_all_data():
         for _pk in list(st.session_state.keys()):
             if _pk.startswith('pay_main') or _pk in (
                 'pay_inv_month_filter', 'pay_vmc_filter', 'pay_cat_filter',
-                'pay_tracker_filter', 'pay_gauge_bucket_filter'
+                'pay_tracker_filter', 'pay_gauge_bucket_filter',
+                'pay_ro_inspector', 'pay_bkt_inspector', '_pay_excel_ready_bytes'
             ):
                 st.session_state.pop(_pk, None)
         st.session_state.pop('_download_version', None)
@@ -5460,9 +5433,14 @@ if st.session_state['role'] == 'Admin':
         if bulk_files:
             matched_msgs = []
             unmatched_names = []
-            for bf in bulk_files:
+            slot_winners = {}
+            for bf in sorted(bulk_files, key=lambda x: getattr(x, 'size', len(x.getbuffer())), reverse=True):
                 slot = detect_raw_file_slot(bf)
                 if slot:
+                    if slot in slot_winners:
+                        matched_msgs.append(f"**{bf.name}** → skipped (larger `{slot_winners[slot]}` already mapped to `{SLOT_LABELS[slot]}`)")
+                        continue
+                    slot_winners[slot] = bf.name
                     saved_now = save_file(bf, slot)
                     tag = "Saved ✅" if saved_now else "Already Up-to-Date ✓"
                     matched_msgs.append(f"**{bf.name}** → `{SLOT_LABELS[slot]}` ({tag})")
@@ -14863,34 +14841,95 @@ elif choice == "💳 Payment Dashboard":
         _pay_p = FILE_MAP.get('PAYMENT', '')
         _vcm_p = FILE_MAP.get('VENDOR_CATEGORY_MAP', '')
         _uvcm_p = FILE_MAP.get('USER_VENDOR_CATEGORY_MAP', '')
-        _pay_prep_sig = (
+
+        _raw_pay_src = data.get('Payment_Raw')
+        _pay_src_label = "Payment_Raw"
+        if not isinstance(_raw_pay_src, pd.DataFrame) or _raw_pay_src.empty:
+            _raw_pay_src = data.get('Master_Database', pd.DataFrame())
+            _pay_src_label = "Master_Database (Fallback)"
+
+        _src_len = len(_raw_pay_src) if isinstance(_raw_pay_src, pd.DataFrame) else 0
+        _src_cols = tuple(_raw_pay_src.columns[:12]) if isinstance(_raw_pay_src, pd.DataFrame) else ()
+        _src_head_sig = (
+            tuple(str(x) for x in _raw_pay_src.iloc[0].values[:4])
+            if isinstance(_raw_pay_src, pd.DataFrame) and not _raw_pay_src.empty else ()
+        )
+        _src_tail_sig = (
+            tuple(str(x) for x in _raw_pay_src.iloc[-1].values[:4])
+            if isinstance(_raw_pay_src, pd.DataFrame) and not _raw_pay_src.empty else ()
+        )
+
+        _pay_data_sig = (
             file_version(_pay_p) if _pay_p and os.path.exists(_pay_p) else None,
+            _pay_src_label,
+            _src_len,
+            _src_cols,
+            _src_head_sig,
+            _src_tail_sig,
+        )
+
+        # Auto-reset stuck filters whenever a new Payment file / dataset is loaded
+        if st.session_state.get('_pay_last_loaded_sig') != _pay_data_sig:
+            st.session_state['_pay_last_loaded_sig'] = _pay_data_sig
+            st.session_state['pay_gauge_bucket_filter'] = 'ALL'
+            for _k in list(st.session_state.keys()):
+                if _k.startswith('pay_main') or _k in (
+                    'pay_inv_month_filter', 'pay_vmc_filter', 'pay_cat_filter',
+                    'pay_tracker_filter', 'pay_ro_inspector', 'pay_bkt_inspector',
+                    '_pay_excel_ready_bytes'
+                ):
+                    st.session_state.pop(_k, None)
+
+        _pay_prep_sig = (
+            _pay_data_sig,
             file_version(_vcm_p) if _vcm_p and os.path.exists(_vcm_p) else None,
             file_version(_uvcm_p) if _uvcm_p and os.path.exists(_uvcm_p) else None,
             curr_u_id,
             bool(st.session_state.get('all_vendors', True)),
             tuple(st.session_state.get('allowed_vendors', []))
         )
-        _pay_prep_cache = st.session_state.get('_pay_prepared_frame_cache_v5')
+
+        _pay_prep_cache = st.session_state.get('_pay_prepared_frame_cache_v6')
         if _pay_prep_cache and _pay_prep_cache[0] == _pay_prep_sig:
-            df_pay = _pay_prep_cache[1]
+            df_pay = _pay_prep_cache[1].copy()
+            _active_before_vendor_cnt = _pay_prep_cache[2]
         else:
-            payment_source = data.get('Payment_Raw', data.get('Master_Database', pd.DataFrame()))
-            df_pay = prepare_payment_dashboard_frame(payment_source)
-            if df_pay.empty and 'Master_Database' in data:
-                df_pay = prepare_payment_dashboard_frame(data['Master_Database'])
+            df_pay_full = prepare_payment_dashboard_frame(_raw_pay_src)
+            if df_pay_full.empty and _pay_src_label != "Master_Database (Fallback)" and 'Master_Database' in data:
+                _pay_src_label = "Master_Database (Fallback)"
+                df_pay_full = prepare_payment_dashboard_frame(data['Master_Database'])
+            _active_before_vendor_cnt = len(df_pay_full)
+            df_pay = df_pay_full.copy()
             if not st.session_state.get('all_vendors', True):
                 df_pay = filter_df_by_user_vendors(df_pay, 'Vendor Name')
-            st.session_state['_pay_prepared_frame_cache_v5'] = (_pay_prep_sig, df_pay)
+            st.session_state['_pay_prepared_frame_cache_v6'] = (_pay_prep_sig, df_pay.copy(), _active_before_vendor_cnt)
 
         if df_pay.empty:
             st.warning("No active payment records found for your assigned vendor access.")
             st.stop()
-        _raw_pay_src = data.get('Payment_Raw', pd.DataFrame())
-        if isinstance(_raw_pay_src, pd.DataFrame) and not _raw_pay_src.empty:
-            _raw_tot_cnt = len(_raw_pay_src)
-            _excl_cnt = max(0, _raw_tot_cnt - len(df_pay))
-            st.caption(f"📊 **File Reconciliation:** Total Rows in File: **{_raw_tot_cnt:,}** · Excluded (Cancelled/Declined/Failed): **{_excl_cnt:,}** · Active Bills Loaded: **{len(df_pay):,}**")
+
+        _pay_size_mb = (os.path.getsize(_pay_p) / (1024 * 1024)) if (_pay_p and os.path.exists(_pay_p)) else 0.0
+        _pay_fname = f"{os.path.basename(_pay_p)} ({_pay_size_mb:.2f} MB)" if (_pay_p and os.path.exists(_pay_p)) else _pay_src_label
+        _raw_tot_cnt = _src_len
+        _excl_cnt = max(0, _raw_tot_cnt - _active_before_vendor_cnt)
+        _loaded_after_access = len(df_pay)
+        st.caption(
+            f"📊 **File Reconciliation ({_pay_fname}):** "
+            f"Total Rows in File: **{_raw_tot_cnt:,}** · "
+            f"Excluded (Cancelled/Declined/Failed): **{_excl_cnt:,}** · "
+            f"Active Bills Loaded: **{_loaded_after_access:,}**"
+        )
+
+        # Wrong-file diagnostic: if Status & Invoice Id are both blank across all rows, alert Admin immediately
+        _st_nonempty = df_pay.get('Status', pd.Series('', index=df_pay.index)).fillna('').astype(str).str.strip().ne('').sum()
+        _inv_nonempty = df_pay.get('Invoice Id', pd.Series('', index=df_pay.index)).fillna('').astype(str).str.strip().ne('').sum()
+        if _st_nonempty == 0 and _inv_nonempty == 0:
+            st.error(
+                f"⚠️ **Wrong File Detected in Payment Slot (`{_pay_fname}`, {_raw_tot_cnt:,} rows)!** "
+                f"Is file mein `Invoice Id` aur `Status` columns blank hain, isliye saare rows default `Cost Control Pending` aur aaj ki date par dikh rahe hain. "
+                f"Sidebar → **Upload Raw Files** → **`Show Manual Individual File Uploaders`** tick karke **`1. Payment Data`** mein apni asli `all_data_2.xlsx` upload karo aur **`PROCESS & REFRESH DATA`** dabao!"
+            )
+
         is_admin_user = st.session_state.get('role') == 'Admin'
         all_raw_cats = sorted(
             c for c in df_pay.get('Category', pd.Series(dtype=str)).dropna().astype(str).str.strip().unique().tolist()
@@ -14950,14 +14989,14 @@ elif choice == "💳 Payment Dashboard":
                         else:
                             admin_cat_map[a_grp_name] = a_chosen
                             save_vendor_category_mapping(admin_cat_map)
-                            st.session_state.pop('_pay_prepared_frame_cache_v5', None)
+                            st.session_state.pop('_pay_prepared_frame_cache_v6', None)
                             st.success(f"Saved permanent mapping **{a_grp_name}**.")
                             st.rerun()
                     if sel_a_grp != "+ Create New Group":
                         if ab2.button("🗑️ Delete Global Mapping", key="vcm_admin_del", width="stretch"):
                             admin_cat_map.pop(sel_a_grp, None)
                             save_vendor_category_mapping(admin_cat_map)
-                            st.session_state.pop('_pay_prepared_frame_cache_v5', None)
+                            st.session_state.pop('_pay_prepared_frame_cache_v6', None)
                             st.success(f"Deleted **{sel_a_grp}**.")
                             st.rerun()
                 else:
@@ -14991,14 +15030,14 @@ elif choice == "💳 Payment Dashboard":
                     else:
                         user_cat_map[u_grp_name] = u_chosen
                         save_user_vendor_category_mapping(curr_u_id, user_cat_map)
-                        st.session_state.pop('_pay_prepared_frame_cache_v5', None)
+                        st.session_state.pop('_pay_prepared_frame_cache_v6', None)
                         st.success(f"Saved personal mapping **{u_grp_name}**.")
                         st.rerun()
                 if sel_u_grp != "+ Create New Group":
                     if ub2.button("🗑️ Delete Personal Mapping", key="vcm_user_del", width="stretch"):
                         user_cat_map.pop(sel_u_grp, None)
                         save_user_vendor_category_mapping(curr_u_id, user_cat_map)
-                        st.session_state.pop('_pay_prepared_frame_cache_v5', None)
+                        st.session_state.pop('_pay_prepared_frame_cache_v6', None)
                         st.success(f"Deleted **{sel_u_grp}**.")
                         st.rerun()
                 if user_cat_map:
@@ -15064,6 +15103,7 @@ elif choice == "💳 Payment Dashboard":
 
         # Top Unified Filter Bar
         pay_date_col = "Base Date" if "Base Date" in df_pay.columns else ("Invoice Date" if "Invoice Date" in df_pay.columns else None)
+        _pre_bar_cnt = len(df_pay)
         df_pay, pay_filters = render_unified_filter_bar(
             df_pay,
             key_prefix="pay_main",
@@ -15074,6 +15114,8 @@ elif choice == "💳 Payment Dashboard":
             route_col=None,
             search_placeholder="Search Invoice Id, Bill No., Month, Vendor, RO, Uploader..."
         )
+        if len(df_pay) < _pre_bar_cnt:
+            st.caption(f"🔎 Top filter bar applied: showing **{len(df_pay):,}** of **{_pre_bar_cnt:,}** active bills (click **All** or **Reset** above to view all dates).")
 
         # Invoice Month + Vendor Mapping Category + Invoice Category + My Tracked Vendors/Uploaders Filter Row
         pf0, pf1, pf2, pf3 = st.columns([1.0, 1.15, 1.25, 1.25])
@@ -15163,8 +15205,10 @@ elif choice == "💳 Payment Dashboard":
         def _pick_pay_gauge(chosen_b):
             if st.session_state.get("pay_gauge_bucket_filter") == chosen_b:
                 st.session_state["pay_gauge_bucket_filter"] = "ALL"
+                st.session_state["pay_bkt_inspector"] = "ALL BUCKETS"
             else:
                 st.session_state["pay_gauge_bucket_filter"] = chosen_b
+                st.session_state["pay_bkt_inspector"] = chosen_b
 
         st.markdown("### Payment Status Overview")
         st.caption(f"🟢 Payment Pending / Paid · 🔴 Draft · 🟡 Cost Control Pending · 🟡 Finance Pending · 🔴 Finance Hold · **{pay_total_bills:,}** active bills (double-click any gauge to filter below)")
@@ -15267,6 +15311,7 @@ elif choice == "💳 Payment Dashboard":
             pb1.info(f"Gauge filter active: **{active_pay_bkt}** (double-click same gauge or click Show All)")
             if pb2.button("↺ Show All", key="pay_gauge_reset_btn", width="stretch"):
                 st.session_state["pay_gauge_bucket_filter"] = "ALL"
+                st.session_state["pay_bkt_inspector"] = "ALL BUCKETS"
                 st.rerun()
 
         # Summary Table with Group-By Switcher: RO-wise / Vendor-wise / Uploader-wise / Month-wise
@@ -15312,6 +15357,7 @@ elif choice == "💳 Payment Dashboard":
                 ]
         else:
             payment_summary = pd.DataFrame(columns=summary_cols_out)
+
         if not payment_summary.empty:
             if pay_grp_mode == "Month-wise":
                 _m_order = {m: idx for idx, m in enumerate(_sort_month_labels_desc(payment_summary[grp_disp_label].astype(str).tolist()))}
@@ -15336,13 +15382,20 @@ elif choice == "💳 Payment Dashboard":
             # Focused Invoice Drill-Down (auto-filters if a gauge is active!)
             st.markdown('### 📄 Detailed Invoice Records')
             pc1, pc2 = st.columns([1.4, 1.4])
-            pay_ro_pick = pc1.selectbox(f'Filter Invoices by {grp_disp_label}:', [f'ALL {grp_disp_label.upper()}S'] + payment_summary[grp_disp_label].astype(str).tolist(), key='pay_ro_inspector')
-            default_bkt_idx = (bucket_labels.index(active_pay_bkt) + 1) if active_pay_bkt in bucket_labels else 0
-            pay_bkt_pick = pc2.selectbox('Filter by Payment Bucket:', ['ALL BUCKETS'] + bucket_labels, index=default_bkt_idx, key='pay_bkt_inspector')
+            _ro_opts = [f'ALL {grp_disp_label.upper()}S'] + payment_summary[grp_disp_label].astype(str).tolist()
+            if st.session_state.get('pay_ro_inspector') not in _ro_opts:
+                st.session_state['pay_ro_inspector'] = _ro_opts[0]
+            pay_ro_pick = pc1.selectbox(f'Filter Invoices by {grp_disp_label}:', _ro_opts, key='pay_ro_inspector')
+
+            _bkt_opts = ['ALL BUCKETS'] + bucket_labels
+            if 'pay_bkt_inspector' not in st.session_state or st.session_state['pay_bkt_inspector'] not in _bkt_opts:
+                st.session_state['pay_bkt_inspector'] = active_pay_bkt if active_pay_bkt in bucket_labels else 'ALL BUCKETS'
+            pay_bkt_pick = pc2.selectbox('Filter by Payment Bucket:', _bkt_opts, key='pay_bkt_inspector')
 
             detail = df_pay.copy()
             if pay_ro_pick != f'ALL {grp_disp_label.upper()}S' and grp_col_name:
-                detail = detail[detail[grp_col_name].fillna('').astype(str).str.strip().eq(pay_ro_pick)].copy()
+                _det_grp = detail[grp_col_name].fillna('').astype(str).str.strip().replace('', 'Unassigned')
+                detail = detail[_det_grp.eq(pay_ro_pick)].copy()
             if pay_bkt_pick != 'ALL BUCKETS':
                 detail = detail[detail['Payment Group'].eq(pay_bkt_pick)].copy()
             elif active_pay_bkt != 'ALL':
@@ -15358,7 +15411,7 @@ elif choice == "💳 Payment Dashboard":
             render_centered_html_table(compact_display, height=520, max_rows=400)
 
             pay_dl1, pay_dl2 = st.columns([1.6, 3.4])
-            _pay_xl_sig = (str(pay_filters), pay_grp_mode, pay_ro_pick, pay_bkt_pick, active_pay_bkt, total_detail_cnt, len(payment_summary))
+            _pay_xl_sig = (_pay_data_sig, str(pay_filters), pay_grp_mode, pay_ro_pick, pay_bkt_pick, active_pay_bkt, total_detail_cnt, len(payment_summary))
             if pay_dl1.button('📥 Prepare Payment Report (Excel)', key='pay_prep_excel_btn', type='primary', width="stretch"):
                 with st.spinner('Generating formatted Payment Excel...'):
                     compact_full = compact_detail_frame(detail, 'pay_raw')
