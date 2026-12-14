@@ -33,6 +33,7 @@ Mandatory rules for every AI assistant and developer maintaining this codebase:
 ================================================================================
 """
 import streamlit as st
+from duckdb_engine import save_sheets_to_parquet, load_sheets_from_parquet
 import pandas as pd
 import numpy as np
 import datetime
@@ -5318,6 +5319,7 @@ def process_all_data():
         status_text.text("⚙️ Saving Instant Fast-Cache...")
         mon_sig = ("mon_sheets_v5", file_version(FILE_MAP["FINAL_OUTPUT"]))
         _save_disk_pkl_cache(os.path.join(DATA_DIR, ".monitoring_sheets_fast_cache.pkl"), mon_sig, data_for_export)
+       save_sheets_to_parquet(data_for_export, DATA_DIR)
 
         # Clear stale caches
         st.session_state.pop('_dashboard_cache', None)
@@ -6482,17 +6484,14 @@ def load_dashboard_data(page):
         branch_signature = file_version(branch_path) if branch_path and os.path.exists(branch_path) else None
         cb_path = FILE_MAP.get('CUSTOM_BRANCH_RO_MAP', '')
         cb_signature = file_version(cb_path) if cb_path and os.path.exists(cb_path) else None
-        page_cache_key = ('v8', page, processed_signature, payment_signature, branch_signature, cb_signature)
-        page_cache = st.session_state.setdefault('_dashboard_page_cache', {})
-        if page_cache_key in page_cache:
-            # Page frames are kept for this session, so module navigation avoids another
-            # workbook deserialize and normalization pass. Renderers work on local copies.
-            return dict(page_cache[page_cache_key])
+        
         if page in ("🎯 My Task & Focus Hub", "🧩 Module Code Manager"):
             return {'Admin_Tasks_Ready': True}
         if page == "🔐 User & Access Control":
             return {'Vendor_Options': read_access_vendor_options_cached(path, processed_signature)}
-        data = read_dashboard_sheets_cached(path, processed_signature, MENU_SHEETS[page])
+        data = load_sheets_from_parquet(DATA_DIR, MENU_SHEETS[page])
+        if not data:
+            data = read_dashboard_sheets_cached(path, processed_signature, MENU_SHEETS[page])
         if page in ["🏠 Executive Pulse", "💳 Payment Dashboard", "📱 Communication Hub"] and os.path.exists(FILE_MAP.get('PAYMENT', '')):
             try:
                 data['Payment_Raw'] = get_normalized_overall_payment(FILE_MAP['PAYMENT'], data, processed_signature)
