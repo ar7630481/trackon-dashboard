@@ -107,22 +107,118 @@ def _apply_center_col_config(data_obj, existing_cfg=None):
             cfg[c] = st.column_config.Column(alignment="center")
     return cfg
 
+def _extract_raw_df_from_obj(data_obj):
+    try:
+        if isinstance(data_obj, pd.DataFrame):
+            return data_obj
+        if hasattr(data_obj, "data") and isinstance(data_obj.data, pd.DataFrame):
+            return data_obj.data
+    except Exception:
+        pass
+    return None
+
+def _build_quick_styled_xlsx_bytes(df_in, sheet_name="Data"):
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="xlsxwriter") as writer:
+        if "write_styled_sheet_to_excel" in globals():
+            write_styled_sheet_to_excel(writer, df_in, sheet_name[:31], sheet_type="generic", preserve_order=True)
+        else:
+            df_in.to_excel(writer, sheet_name=sheet_name[:31], index=False)
+    return buf.getvalue()
+
+st.session_state["_tbl_bar_seq"] = 0
+
 if not getattr(st, "_trackon_center_wrapped", False):
     _orig_st_dataframe = st.dataframe
     _orig_st_data_editor = st.data_editor
 
     def _centered_st_dataframe(data=None, *args, **kwargs):
-        if _COL_CFG_HAS_ALIGNMENT and data is not None:
+        raw_df = _extract_raw_df_from_obj(data)
+        seq = int(st.session_state.get("_tbl_bar_seq", 0)) + 1
+        st.session_state["_tbl_bar_seq"] = seq
+        t_key = str(kwargs.get("key") or f"tbl_{seq}")
+
+        # Apply any saved user edits (bulk or single-cell) to this table
+        edits_store = st.session_state.setdefault("_trackon_table_edits", {})
+        active_df = edits_store.get(t_key, raw_df)
+        is_edited = t_key in edits_store and isinstance(active_df, pd.DataFrame)
+
+        # Render compact top action bar (Formatted XLSX Export + Bulk/Single-Cell Correction)
+        if isinstance(active_df, pd.DataFrame) and len(active_df) > 0 and len(active_df.columns) >= 2:
+            bar_c1, bar_c2, bar_c3 = st.columns([5.5, 1.4, 1.5])
+            with bar_c1:
+                if is_edited:
+                    st.caption(f"✏️ **Edited View Active** ({len(active_df):,} rows) · Click *Edit / Bulk* to reset or download.")
+            with bar_c2:
+                if hasattr(st, "popover"):
+                    with st.popover("📥 Excel (.xlsx)", use_container_width=True):
+                        if st.button("⚡ Generate Formatted .xlsx", key=f"_gen_xl_{t_key}_{seq}", use_container_width=True):
+                            st.session_state[f"_xl_bytes_{t_key}"] = _build_quick_styled_xlsx_bytes(active_df, "Trackon_Table")
+                        if st.session_state.get(f"_xl_bytes_{t_key}"):
+                            st.download_button(
+                                "⬇️ Download .xlsx",
+                                data=st.session_state[f"_xl_bytes_{t_key}"],
+                                file_name=f"Trackon_{re.sub(r'[^A-Za-z0-9_]+', '_', t_key)}.xlsx",
+                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                key=f"_dl_xl_{t_key}_{seq}",
+                                use_container_width=True,
+                                type="primary"
+                            )
+            with bar_c3:
+                if hasattr(st, "popover"):
+                    with st.popover("✏️ Edit / Bulk", use_container_width=True):
+                        st.markdown("**⚡ Bulk Correction**")
+                        b_col = st.selectbox("Column", list(active_df.columns), key=f"_bc_{t_key}_{seq}")
+                        b_find = st.text_input("Find Value (blank = ALL rows)", key=f"_bf_{t_key}_{seq}")
+                        b_repl = st.text_input("New Value", key=f"_br_{t_key}_{seq}")
+                        bc1, bc2 = st.columns(2)
+                        if bc1.button("✅ Apply Bulk", key=f"_ba_{t_key}_{seq}", type="primary", use_container_width=True):
+                            df_mod = active_df.copy()
+                            if b_find.strip() == "":
+                                df_mod[b_col] = b_repl
+                            else:
+                                mask = df_mod[b_col].astype(str).str.strip().str.casefold() == b_find.strip().casefold()
+                                df_mod.loc[mask, b_col] = b_repl
+                            edits_store[t_key] = df_mod
+                            st.session_state.pop(f"_xl_bytes_{t_key}", None)
+                            st.rerun()
+                        if bc2.button("↺ Reset", key=f"_brst_{t_key}_{seq}", use_container_width=True):
+                            edits_store.pop(t_key, None)
+                            st.session_state.pop(f"_xl_bytes_{t_key}", None)
+                            st.rerun()
+                        st.markdown("---")
+                        st.markdown("**📝 Single-Cell Live Editor**")
+                        edited_live = _orig_st_data_editor(
+                            active_df.head(300),
+                            use_container_width=True,
+                            height=300,
+                            key=f"_ed_{t_key}_{seq}"
+                        )
+                        if st.button("💾 Save Cell Edits", key=f"_bsv_{t_key}_{seq}", use_container_width=True):
+                            df_mod = active_df.copy()
+                            df_mod.iloc[:len(edited_live)] = edited_live.values
+                            edits_store[t_key] = df_mod
+                            st.session_state.pop(f"_xl_bytes_{t_key}", None)
+                            st.rerun()
+
+        # Make tables big and spacious across the screen
+        if isinstance(active_df, pd.DataFrame) and len(active_df) > 0:
+            auto_h = min(680, max(260, (len(active_df) + 1) * 38 + 26))
+            if "height" not in kwargs or (isinstance(kwargs.get("height"), int) and kwargs["height"] < 460):
+                kwargs["height"] = max(auto_h, kwargs.get("height") or 0)
+
+        render_obj = active_df if is_edited else data
+        if _COL_CFG_HAS_ALIGNMENT and render_obj is not None:
             orig_cc = kwargs.get("column_config")
             try:
-                kwargs["column_config"] = _apply_center_col_config(data, orig_cc)
-                return _orig_st_dataframe(data, *args, **kwargs)
+                kwargs["column_config"] = _apply_center_col_config(render_obj, orig_cc)
+                return _orig_st_dataframe(render_obj, *args, **kwargs)
             except TypeError:
                 if orig_cc is None:
                     kwargs.pop("column_config", None)
                 else:
                     kwargs["column_config"] = orig_cc
-        return _orig_st_dataframe(data, *args, **kwargs)
+        return _orig_st_dataframe(render_obj, *args, **kwargs)
 
     def _centered_st_data_editor(data, *args, **kwargs):
         if _COL_CFG_HAS_ALIGNMENT and data is not None:
@@ -267,7 +363,7 @@ theme_css = """
     [data-testid="stMainBlockContainer"], .block-container {
         padding-top: 2.1rem;
         padding-bottom: 3rem;
-        max-width: 1600px;
+        max-width: 100% !important; padding-left: 1rem !important; padding-right: 1rem !important;
     }
     [data-testid="stSidebar"] {
         background: linear-gradient(180deg, var(--sidebar-1) 0%, var(--sidebar-2) 100%);
@@ -403,7 +499,7 @@ if selected_theme_name == "🤍 Bright Executive":
         color: #172033;
     }
     [data-testid="stHeader"] { background: transparent !important; }
-    [data-testid="stMainBlockContainer"], .block-container { max-width:1560px; padding-top:1.15rem; padding-bottom:3rem; }
+    [data-testid="stMainBlockContainer"], .block-container { max-width:100% !important; padding-left:1rem !important; padding-right:1rem !important; padding-top:1.15rem; padding-bottom:3rem; }
     [data-testid="stSidebar"] { background:linear-gradient(180deg,#fff 0%,#f5f8fc 100%); border-right:1px solid rgba(51,65,85,.14); }
     [data-testid="stSidebar"] h1, [data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3, [data-testid="stSidebar"] h4 { font-size:1rem !important; letter-spacing:-.01em; }
     [data-testid="stSidebar"] [data-testid="stMarkdownContainer"], [data-testid="stSidebar"] p, [data-testid="stSidebar"] label,
@@ -4312,7 +4408,7 @@ def render_summary_with_raw_drilldown(summary, raw, title, raw_kind, key, match_
     if compact.empty:
         st.info('No matching raw rows were found for the selected summary line.')
         return
-    render_centered_html_table(compact, height=380)
+    render_centered_html_table(compact, height=580)
     buffer = io.BytesIO()
     with pd.ExcelWriter(buffer, engine='xlsxwriter') as writer:
         write_styled_sheet_to_excel(writer, compact, 'Focused_Raw_Data', sheet_type=raw_kind)
@@ -6568,15 +6664,46 @@ if not data and choice not in ["🎯 My Task & Focus Hub", "🤖 AI Analyst & Le
     st.warning("No processed data for this page. Admin must upload the relevant files and process data.")
     st.stop()
 
-st.markdown(f"""
-<div class="app-topline">
-  <div>
-    <div class="app-eyebrow">Trackon • Fleet Operations</div>
-    <div class="app-brandline">Command Center <span class="app-subline">Network performance at a glance</span></div>
-  </div>
-  <div class="app-chip">{html_module.escape(selected_theme_name)} &nbsp;·&nbsp; {html_module.escape(choice)}</div>
-</div>
-""", unsafe_allow_html=True)
+_tb_c1, _tb_c2, _tb_c3 = st.columns([6.4, 1.8, 1.6])
+with _tb_c1:
+    st.markdown(f"""
+    <div class="app-topline" style="margin:0;">
+      <div>
+        <div class="app-eyebrow">Trackon • Fleet Operations</div>
+        <div class="app-brandline">Command Center <span class="app-subline">Full-Screen Pro View</span></div>
+      </div>
+      <div class="app-chip">{html_module.escape(selected_theme_name)} &nbsp;·&nbsp; {html_module.escape(choice)}</div>
+    </div>
+    """, unsafe_allow_html=True)
+with _tb_c2:
+    _is_hidden_sb = st.session_state.get("trackon_hide_sidebar", False)
+    _sb_lbl = "☰ Show Left Pane" if _is_hidden_sb else "⛶ Full Screen (Hide Pane)"
+    if st.button(_sb_lbl, key="toggle_left_pane_btn", use_container_width=True, type="primary" if _is_hidden_sb else "secondary"):
+        st.session_state["trackon_hide_sidebar"] = not _is_hidden_sb
+        st.rerun()
+with _tb_c3:
+    _is_lean = st.session_state.get("trackon_lean_mode", True)
+    _lean_lbl = "🧹 Lean View: ON" if _is_lean else "📊 Show All Cards"
+    if st.button(_lean_lbl, key="toggle_lean_mode_btn", use_container_width=True):
+        st.session_state["trackon_lean_mode"] = not _is_lean
+        st.rerun()
+
+_extra_ui_css = """
+<style>
+[data-testid="stElementToolbar"] button[title*="CSV"],
+[data-testid="stElementToolbar"] button[aria-label*="CSV"],
+[data-testid="stElementToolbar"] button[title*="Download"] { display: none !important; }
+"""
+if st.session_state.get("trackon_hide_sidebar", False):
+    _extra_ui_css += """
+[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"] { display: none !important; }
+"""
+if st.session_state.get("trackon_lean_mode", True):
+    _extra_ui_css += """
+.outcome-grid { display: none !important; }
+"""
+_extra_ui_css += "</style>"
+st.markdown(_extra_ui_css, unsafe_allow_html=True)
 
 def _default_admin_tasks_store():
     return {"seq": 1, "active_focus_id": "", "bonus_bank": {}, "shifts": {}, "parking_lot": [], "tasks": []}
@@ -12963,7 +13090,7 @@ def _compute_grand_total_row(df_in):
 
 def render_centered_html_table(
     df_in,
-    height=500,
+    height=640,
     num_cols=None,
     bold_cols=None,
     pill_cols=None,
