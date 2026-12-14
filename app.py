@@ -9836,6 +9836,8 @@ def render_ai_and_learning_hub(data):
 # === [MODULE_END: AI Analyst & Learning Hub (Admin Only)] ===
 
 # === [MODULE_START: Network Utilization] ===
+_DAYWISE_CATS = ['Regional LH', 'Feeder', 'OFD', 'PickUp', 'Pickup', 'CO-LOADER', 'Co-Loader', 'Local']
+
 def _recommend_smaller_truck(curr_cap, req_wt_kg):
     """Pick the smallest standard truck that safely carries req_wt_kg (~80-95% util) and is smaller than curr_cap."""
     c = float(curr_cap or 0)
@@ -9923,7 +9925,7 @@ def _write_exact_logical_excel_sheet(writer, df_in, sheet_name, title_txt="", ut
                 elif 'cost' in c_low or 'rate' in c_low or 'saving' in c_low:
                     ws.write_number(ri, ci, num_v, _fr)
                 elif 'util' in c_low:
-                    ws.write_number(ri, ci, num_v / 100.0 if num_v > 2.0 else num_v, _fp)
+                    ws.write_number(ri, ci, num_v, _fp)
                 else:
                     ws.write_number(ri, ci, num_v, _fi)
                 continue
@@ -10439,20 +10441,30 @@ def build_pair_updown_display_table(df_seg, util_cutoff_pct=60.0):
 
 
 def build_regional_feeder_daywise_table(df_daily_sub, df_raw_sub, util_cutoff_pct=60.0):
-    """Build accurate Day-wise vehicle table for Fixed Per Month & Fixed Per Day Regional/Feeder vehicles."""
+    """Build accurate Day-wise vehicle table for ALL Fixed Per Month & Fixed Per Day vehicles (Regional LH, Feeder, OFD, PickUp, Co-Loader)."""
     if df_daily_sub is None or df_daily_sub.empty:
         return pd.DataFrame()
 
     sub = df_daily_sub.copy()
-    sub = sub[sub['Primary_Type'].isin(['Regional LH', 'Feeder']) & sub['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY'])].copy()
+    sub = sub[
+        sub['Primary_Type'].isin(_DAYWISE_CATS) &
+        sub['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY'])
+    ].copy()
+    if sub.empty:
+        return pd.DataFrame()
+
+    # Sync only MCD-running vehicles with df_raw_sub; NEVER drop pure OFD/PickUp/Co-Loader vehicles (MCDWt == 0)
     if isinstance(df_raw_sub, pd.DataFrame):
-        if df_raw_sub.empty:
-            return pd.DataFrame()
-        rf_m = df_raw_sub['Final_Type'].isin(['Regional LH', 'Feeder']) & df_raw_sub['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY'])
-        rf_vehs = set(df_raw_sub.loc[rf_m, 'Vehicle No'].dropna().astype(str).unique())
-        if not rf_vehs:
-            return pd.DataFrame()
-        sub = sub[sub['Vehicle No'].isin(rf_vehs)].copy()
+        if not df_raw_sub.empty:
+            rf_m = df_raw_sub['Final_Type'].isin(_DAYWISE_CATS) & df_raw_sub['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY'])
+            rf_vehs = set(df_raw_sub.loc[rf_m, 'Vehicle No'].dropna().astype(str).unique())
+        else:
+            rf_vehs = set()
+        if 'MCDWt' in sub.columns:
+            has_mcd = sub.groupby('Vehicle No')['MCDWt'].transform('sum') > 0
+            sub = sub[(~has_mcd) | sub['Vehicle No'].isin(rf_vehs)].copy()
+        elif rf_vehs:
+            sub = sub[sub['Vehicle No'].isin(rf_vehs)].copy()
     if sub.empty:
         return pd.DataFrame()
 
@@ -10534,14 +10546,15 @@ def build_regional_feeder_daywise_table(df_daily_sub, df_raw_sub, util_cutoff_pc
 def build_dynamic_ai_fleet_optimizer(df_raw_f, df_daily_f, util_cutoff_pct=60.0, high_cpk_cutoff=5.0):
     """Dynamic AI Fleet Optimization & Savings Advisor (Downsize, Remove, Backhaul, Rate Parity, Audit)."""
     ideas, rate_disp_branch, rate_disp_route, audit_flags = [], [], [], []
-    if df_raw_f is None or df_raw_f.empty:
+    if (df_raw_f is None or df_raw_f.empty) and (df_daily_f is None or df_daily_f.empty):
         return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
 
-    _dates = pd.to_datetime(df_raw_f['Date'], dayfirst=True, errors='coerce').dropna()
+    _d_src = df_raw_f['Date'] if (df_raw_f is not None and not df_raw_f.empty) else df_daily_f['Date']
+    _dates = pd.to_datetime(_d_src, dayfirst=True, errors='coerce').dropna()
     obs_days = max(1, int((_dates.max() - _dates.min()).days + 1)) if not _dates.empty else 26
     month_scale = 26.0 / min(26.0, max(1.0, obs_days * 0.85)) if obs_days < 24 else 1.0
 
-    nz = df_raw_f[df_raw_f['Final_Type'].isin(['National LH', 'Zonal LH'])].copy()
+    nz = df_raw_f[df_raw_f['Final_Type'].isin(['National LH', 'Zonal LH'])].copy() if (df_raw_f is not None and not df_raw_f.empty) else pd.DataFrame()
     if not nz.empty:
         nz['_cap_int'] = nz['Cap'].round(0).astype(int)
         pair_cap_cost = nz[nz['Cost'] > 0].groupby(['Route_Pair', '_cap_int'])['Cost'].mean().to_dict()
@@ -10684,7 +10697,7 @@ def build_dynamic_ai_fleet_optimizer(df_raw_f, df_daily_f, util_cutoff_pct=60.0,
                 "AI Recommendation": rec_txt, "Est. Monthly Saving": round(est_sav, 0), "_sav": est_sav
             })
 
-    zc = df_raw_f[df_raw_f['ContractCost_Raw'] <= 0]
+    zc = df_raw_f[df_raw_f['ContractCost_Raw'] <= 0] if (df_raw_f is not None and not df_raw_f.empty) else pd.DataFrame()
     if not zc.empty:
         for (seg, vno), grp in zc.groupby(['Final_Type', 'Vehicle No']):
             audit_flags.append({
@@ -10692,7 +10705,7 @@ def build_dynamic_ai_fleet_optimizer(df_raw_f, df_daily_f, util_cutoff_pct=60.0,
                 "Vehicle No": vno, "Route / Branch": grp['Final_Route'].iloc[0], "Rows Affected": len(grp),
                 "Current Value": "₹0", "Fix Action": f"Add Cost Correction for {vno} in Tab 6 (Live Corrections)"
             })
-    wc = df_raw_f[(df_raw_f['Cap'] > 0) & ((df_raw_f['Cap'].round(0) % 100) != 0)]
+    wc = df_raw_f[(df_raw_f['Cap'] > 0) & ((df_raw_f['Cap'].round(0) % 100) != 0)] if (df_raw_f is not None and not df_raw_f.empty) else pd.DataFrame()
     if not wc.empty:
         for (seg, vno, cap_v), grp in wc.groupby(['Final_Type', 'Vehicle No', 'Cap']):
             nearest = min(TRACKON_FLEET_LADDER, key=lambda x: abs(x[0] - cap_v))[0]
@@ -10701,7 +10714,7 @@ def build_dynamic_ai_fleet_optimizer(df_raw_f, df_daily_f, util_cutoff_pct=60.0,
                 "Vehicle No": vno, "Route / Branch": grp['Final_Route'].iloc[0], "Rows Affected": len(grp),
                 "Current Value": f"{int(cap_v)} kg", "Fix Action": f"Override Capacity {int(cap_v)} → {nearest} kg in Tab 6"
             })
-    ov = df_raw_f[(df_raw_f['Cap'] > 0) & ((df_raw_f['Wt'] / (df_raw_f['Cap'] * pd.to_numeric(df_raw_f.get('Trips', 1), errors='coerce').fillna(1.0).clip(lower=1.0))) > 1.50)]
+    ov = df_raw_f[(df_raw_f['Cap'] > 0) & ((df_raw_f['Wt'] / (df_raw_f['Cap'] * pd.to_numeric(df_raw_f.get('Trips', 1), errors='coerce').fillna(1.0).clip(lower=1.0))) > 1.50)] if (df_raw_f is not None and not df_raw_f.empty) else pd.DataFrame()
     if not ov.empty:
         for (seg, vno, cap_v), grp in ov.groupby(['Final_Type', 'Vehicle No', 'Cap']):
             if len(grp) >= 3:
@@ -10785,7 +10798,7 @@ def _filter_rf_daywise_by_underutil(rf_daywise, df_daily_sub, sel_underutil, uti
         return f_rf, df_daily_sub
     kept_v = set(f_rf['Vehicle No'].astype(str).unique().tolist())
     # Keep non-RF vehicles intact if any, filter RF day-wise vehicles to kept_v
-    is_rf_day = df_daily_sub['Primary_Type'].isin(['Regional LH', 'Feeder']) & df_daily_sub['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY'])
+    is_rf_day = df_daily_sub['Primary_Type'].isin(_DAYWISE_CATS) & df_daily_sub['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY'])
     f_daily = df_daily_sub[~is_rf_day | df_daily_sub['Vehicle No'].isin(kept_v)].copy()
     return f_rf, f_daily
 
@@ -10820,7 +10833,7 @@ def build_dynamic_network_summary_table(df_raw_sub, df_daily_sub=None, group_mod
     # Identify Regional/Feeder Day-wise vehicles so we NEVER double-count them in Trip-wise!
     rf_day_vehs = set()
     if not raw.empty:
-        _rf_m = raw['Final_Type'].isin(['Regional LH', 'Feeder']) & raw['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY'])
+        _rf_m = raw['Final_Type'].isin(_DAYWISE_CATS) & raw['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY'])
         rf_day_vehs = set(raw.loc[_rf_m, 'Vehicle No'].dropna().astype(str).unique())
 
     # Map vehicle -> routes/pairs from raw so Day-wise vehicles also count Route Pairs & Unique Routes accurately
@@ -10831,9 +10844,9 @@ def build_dynamic_network_summary_table(df_raw_sub, df_daily_sub=None, group_mod
             veh_pairs_map[vno] = set(x for x in vgrp.get('Route_Pair', pd.Series(dtype=str)).dropna().astype(str) if x and '(LOCAL)' not in x.upper())
             veh_routes_map[vno] = set(x for x in vgrp.get('Final_Route', pd.Series(dtype=str)).dropna().astype(str) if x and '(LOCAL)' not in x.upper())
 
-    # PART 1: Trip-wise records (National LH, Zonal LH, CO-LOADER, and Fixed Per Trip Regional/Feeder)
+    # PART 1: Trip-wise records (National LH, Zonal LH, and Fixed Per Trip Regional/Feeder/etc.)
     if not raw.empty:
-        is_rf_fixed_md = raw['Final_Type'].isin(['Regional LH', 'Feeder']) & raw['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY'])
+        is_rf_fixed_md = raw['Final_Type'].isin(_DAYWISE_CATS) & raw['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY'])
         # If df_daily_sub is available, Regional/Feeder Fixed Month/Day are computed Day-wise in Part 2
         trip_part = raw[~is_rf_fixed_md].copy() if not dly.empty else raw.copy()
         if not trip_part.empty:
@@ -10854,14 +10867,15 @@ def build_dynamic_network_summary_table(df_raw_sub, df_daily_sub=None, group_mod
             })
             parts.append(tp)
 
-    # PART 2: Day-wise Regional & Feeder (Fixed Per Month / Fixed Per Day) — Accurate Cap = Active Days * Cap!
+    # PART 2: Day-wise Regional, Feeder, OFD, PickUp & Co-Loader (Fixed Per Month / Fixed Per Day) — Accurate Cap = Active Days * Cap!
     if not dly.empty:
-        d_rf = dly[dly['Primary_Type'].isin(['Regional LH', 'Feeder']) & dly['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY'])].copy()
-        if isinstance(df_raw_sub, pd.DataFrame):
-            if rf_day_vehs:
+        d_rf = dly[dly['Primary_Type'].isin(_DAYWISE_CATS) & dly['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY'])].copy()
+        if isinstance(df_raw_sub, pd.DataFrame) and not d_rf.empty:
+            if 'MCDWt' in d_rf.columns:
+                has_mcd_d = d_rf.groupby('Vehicle No')['MCDWt'].transform('sum') > 0
+                d_rf = d_rf[(~has_mcd_d) | d_rf['Vehicle No'].isin(rf_day_vehs)].copy()
+            elif rf_day_vehs:
                 d_rf = d_rf[d_rf['Vehicle No'].isin(rf_day_vehs)].copy()
-            else:
-                d_rf = d_rf.iloc[0:0].copy()
         if not d_rf.empty:
             # Strict 1-row-per-(Vehicle No, Date) deduplication so Cap & Cost match Tab 4 Day-wise 100%
             d_rf = d_rf.groupby(['Zone', 'RO_Clean', 'Vehicle No', 'Primary_Type', 'ContractType', 'Date'], dropna=False).agg(
@@ -11220,7 +11234,7 @@ def build_avp_utilization_excel_bytes(
         # K=Days(10), L=MCDUtil(11), M=Status(12), N=Type(13), O=Contract(14), P=Divisor(15),
         # Q=MCDWt(16), R=OFDWt(17), S=PickUpWt(18), T=CoLoadWt(19), U=RO(20), V=Branch(21), W=Vendor(22)
         rf_widths = [15, 28, 11, 12, 14, 12, 10, 16, 12, 12, 8, 11, 16, 13, 16, 9, 11, 11, 11, 11, 10, 22, 22]
-        ws_rf.merge_range(0, 0, 0, len(rf_cols) - 1, "Regional LH & Feeder — Day-wise Vehicle Utilization & CPK (Live Excel 2013 Formulas)", f_title)
+        ws_rf.merge_range(0, 0, 0, len(rf_cols) - 1, "Regional LH, Feeder & OFD/PickUp — Day-wise Vehicle Utilization & CPK (Live Excel 2013 Formulas)", f_title)
         ws_rf.merge_range(1, 0, 1, len(rf_cols) - 1, f"{dur_label}  |  Sequence: Vehicle/Routes -> CPK/Cost -> Util -> Cap -> Vehicle Type -> Wt/Days", f_sub)
         ws_rf.set_row(0, 28); ws_rf.set_row(1, 20); ws_rf.set_row(2, 28)
         for ci, cn in enumerate(rf_cols): ws_rf.write(2, ci, cn, f_hdr)
@@ -11367,7 +11381,7 @@ def build_avp_utilization_excel_bytes(
         seg_links = [
             ('National LH (Trip-wise)', '2_National_UP_DOWN', nat_gt_er, 'K', 'I', 'J', 'E'),
             ('Zonal LH (Trip-wise)', '3_Zonal_UP_DOWN', zon_gt_er, 'K', 'I', 'J', 'E'),
-            ('Regional & Feeder (Day-wise)', '4_Reg_Feeder_Daywise', rf_gt_er, 'K', 'I', 'J', 'E'),
+            ('Regional, Feeder & OFD (Day-wise)', '4_Reg_Feeder_Daywise', rf_gt_er, 'K', 'I', 'J', 'E'),
             ('Regional & Feeder (Trip-wise)', '4B_RegFeed_Tripwise', rft_gt_er, 'K', 'I', 'J', 'E'),
         ]
         r_d = 5
@@ -11492,12 +11506,13 @@ def render_network_utilization_v2(data):
     df_raw_orig = data.get('CPK_Raw_Data', pd.DataFrame()).copy()
     df_daily_orig = data.get('CPK_Daily_Data', pd.DataFrame()).copy()
 
-    if df_raw_orig.empty:
+    if df_raw_orig.empty and df_daily_orig.empty:
         st.warning("No Network Utilization data loaded yet. Upload **6. CPK & Util Raw File** + **7. Route Lookup File** and press **🚀 PROCESS & REFRESH DATA**.")
         return
 
     if not st.session_state.get('all_vendors', True):
-        df_raw_orig = filter_df_by_user_vendors(df_raw_orig, 'VendorName')
+        if not df_raw_orig.empty:
+            df_raw_orig = filter_df_by_user_vendors(df_raw_orig, 'VendorName')
         if not df_daily_orig.empty:
             df_daily_orig = filter_df_by_user_vendors(df_daily_orig, 'VendorName')
 
@@ -11573,12 +11588,14 @@ def render_network_utilization_v2(data):
             if st.session_state.get(skey) not in opts: st.session_state[skey] = "ALL"
             return col_w.selectbox(label, opts, key=skey)
 
-        sel_zone = _sel(r2_1, "Zone:", df_rf['Zone'], "nu2_zone")
+        _z_opts_s = pd.concat([df_rf['Zone'], df_df['Zone']], ignore_index=True) if not df_df.empty else df_rf['Zone']
+        sel_zone = _sel(r2_1, "Zone:", _z_opts_s, "nu2_zone")
         if sel_zone != "ALL":
             df_rf = df_rf[df_rf['Zone'].eq(sel_zone)]
             if not df_df.empty: df_df = df_df[df_df['Zone'].eq(sel_zone)]
 
-        sel_oro = _sel(r2_2, "Origin RO:", df_rf['Origin_RO'], "nu2_oro")
+        _oro_opts_s = pd.concat([df_rf['Origin_RO'], df_df['RO_Clean']], ignore_index=True) if not df_df.empty else df_rf['Origin_RO']
+        sel_oro = _sel(r2_2, "Origin RO:", _oro_opts_s, "nu2_oro")
         if sel_oro != "ALL":
             df_rf = df_rf[df_rf['Origin_RO'].eq(sel_oro)]
             if not df_df.empty: df_df = df_df[df_df['RO_Clean'].eq(sel_oro)]
@@ -11599,19 +11616,22 @@ def render_network_utilization_v2(data):
         sel_route = _sel(r3_1b, "Route (UP/DOWN):", df_rf['Final_Route'], "nu2_route")
         if sel_route != "ALL": df_rf = df_rf[df_rf['Final_Route'].eq(sel_route)]
 
-        sel_cat = _sel(r3_2, "Vehicle Category:", df_rf['Final_Type'], "nu2_cat")
+        _cat_opts_s = pd.concat([df_rf['Final_Type'], df_df['Primary_Type']], ignore_index=True) if not df_df.empty else df_rf['Final_Type']
+        sel_cat = _sel(r3_2, "Vehicle Category:", _cat_opts_s, "nu2_cat")
         if sel_cat != "ALL":
             df_rf = df_rf[df_rf['Final_Type'].eq(sel_cat)]
             if not df_df.empty: df_df = df_df[df_df['Primary_Type'].eq(sel_cat)]
 
-        cap_opts = ["ALL"] + [str(int(c)) for c in sorted(df_rf['Cap'].dropna().unique().tolist()) if c > 0]
+        _cap_opts_s = pd.concat([df_rf['Cap'], df_df['Cap']], ignore_index=True) if not df_df.empty else df_rf['Cap']
+        cap_opts = ["ALL"] + [str(int(c)) for c in sorted(_cap_opts_s.dropna().unique().tolist()) if c > 0]
         if st.session_state.get("nu2_cap") not in cap_opts: st.session_state["nu2_cap"] = "ALL"
         sel_cap = r3_3.selectbox("Capacity (kg):", cap_opts, key="nu2_cap")
         if sel_cap != "ALL":
             df_rf = df_rf[df_rf['Cap'].round(0).astype(int).eq(int(sel_cap))]
             if not df_df.empty: df_df = df_df[df_df['Cap'].round(0).astype(int).eq(int(sel_cap))]
 
-        sel_ven = _sel(r3_4, "Vendor:", df_rf['VendorName'], "nu2_ven")
+        _ven_opts_s = pd.concat([df_rf['VendorName'], df_df['VendorName']], ignore_index=True) if not df_df.empty else df_rf['VendorName']
+        sel_ven = _sel(r3_4, "Vendor:", _ven_opts_s, "nu2_ven")
         if sel_ven != "ALL":
             df_rf = df_rf[df_rf['VendorName'].eq(sel_ven)]
             if not df_df.empty: df_df = df_df[df_df['VendorName'].eq(sel_ven)]
@@ -11677,7 +11697,7 @@ def render_network_utilization_v2(data):
             rf_trip_raw, rf_trip_sum, rf_trip_updown, rf_trip_stats = _filter_pair_updown_by_underutil(rf_trip_raw, rf_trip_sum, rf_trip_updown, sel_underutil, util_cut)
             rf_daywise, df_df = _filter_rf_daywise_by_underutil(rf_daywise, df_df, sel_underutil, util_cut)
             _rf_day_vehs_kept = set(rf_daywise['Vehicle No'].astype(str).unique().tolist()) if not rf_daywise.empty else set()
-            _rf_md_raw = df_rf[df_rf['Final_Type'].isin(['Regional LH', 'Feeder']) & df_rf['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY']) & df_rf['Vehicle No'].isin(_rf_day_vehs_kept)]
+            _rf_md_raw = df_rf[df_rf['Final_Type'].isin(_DAYWISE_CATS) & df_rf['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY']) & df_rf['Vehicle No'].isin(_rf_day_vehs_kept)]
             df_rf = pd.concat([nat_raw, zon_raw, rf_trip_raw, _rf_md_raw], ignore_index=True)
 
         df_ideas, df_rdb, df_rdr, df_aud = build_dynamic_ai_fleet_optimizer(df_rf, df_df, util_cut, cpk_cut)
@@ -11772,7 +11792,7 @@ def render_network_utilization_v2(data):
         "tab_ov": "⚡ 1. Call-Answer & Category Summary",
         "tab_nat": f"🚛 2. National LH ({len(nat_raw):,})",
         "tab_zon": f"🛣️ 3. Zonal LH ({len(zon_raw):,})",
-        "tab_rf": f"🔄 4. Regional & Feeder ({len(rf_daywise) + len(rf_trip_sum):,})",
+        "tab_rf": f"🔄 4. Regional, Feeder & OFD ({len(rf_daywise) + len(rf_trip_sum):,})",
         "tab_flg": f"🚩 5. Rate Disparity & Audit ({len(df_rdb) + len(df_rdr) + len(df_aud):,})",
         "tab_avp": "👔 6. AVP Excel 2013 Pack & Corrections"
     }
@@ -11850,9 +11870,11 @@ def render_network_utilization_v2(data):
             if qa_mode == "Route Pair":
                 qa_opts = ["-- Pick Route Pair --"] + sorted(df_rf['Route_Pair'].dropna().unique().tolist())
             elif qa_mode == "Origin RO":
-                qa_opts = ["-- Pick Origin RO --"] + sorted(df_rf['Origin_RO'].dropna().unique().tolist())
+                _qa_ros = pd.concat([df_rf['Origin_RO'], df_df['RO_Clean']], ignore_index=True) if not df_df.empty else df_rf['Origin_RO']
+                qa_opts = ["-- Pick Origin RO --"] + sorted(_qa_ros.dropna().unique().tolist())
             elif qa_mode == "Vendor":
-                qa_opts = ["-- Pick Vendor --"] + sorted(df_rf['VendorName'].dropna().unique().tolist())
+                _qa_vens = pd.concat([df_rf['VendorName'], df_df['VendorName']], ignore_index=True) if not df_df.empty else df_rf['VendorName']
+                qa_opts = ["-- Pick Vendor --"] + sorted(_qa_vens.dropna().unique().tolist())
             else:
                 qa_opts = ["-- Pick Vehicle No --"] + sorted(set(df_rf['Vehicle No'].dropna().tolist()) | (set(df_df['Vehicle No'].dropna().tolist()) if not df_df.empty else set()))
 
@@ -12114,9 +12136,12 @@ def render_network_utilization_v2(data):
     # TAB 4: REGIONAL & FEEDER (DAY-WISE HYBRID + TRIP-WISE + 1-CLICK RAW)
     # =========================================================
     if active_nu_tab == 'tab_rf':
-        _rf_all_raw = df_rf[df_rf['Final_Type'].isin(['Regional LH', 'Feeder'])].copy()
-        _rf_all_dly = df_df[df_df['Primary_Type'].isin(['Regional LH', 'Feeder'])].copy() if not df_df.empty else pd.DataFrame()
-        _rf_sum_df = _render_dynamic_summary_panel(_rf_all_raw, _rf_all_dly, "Regional LH & Feeder (Hybrid Day-wise + Trip-wise)", "nu2_rf_sum", default_group="RO × Vehicle Category", show_cat_modes=True)
+        _rf_all_raw = df_rf[df_rf['Final_Type'].isin(_DAYWISE_CATS)].copy()
+        _rf_all_dly = df_df[
+            df_df['Primary_Type'].isin(_DAYWISE_CATS) &
+            df_df['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY'])
+        ].copy() if not df_df.empty else pd.DataFrame()
+        _rf_sum_df = _render_dynamic_summary_panel(_rf_all_raw, _rf_all_dly, "Regional, Feeder & OFD/PickUp (Hybrid Day-wise + Trip-wise)", "nu2_rf_sum", default_group="RO × Vehicle Category", show_cat_modes=True)
         st.markdown("---")
         st.markdown("### 🔄 A. Fixed Per Month & Fixed Per Day Vehicles (Day-wise Calculation)")
         st.caption("All-Work Weight = `MCD + OFD + PickUp + Co-Loader` against `Active Days × Vehicle Capacity` · Monthly cost prorated `/26` days (or `/30` days for override vehicles).")
@@ -12265,7 +12290,7 @@ def render_network_utilization_v2(data):
         avp_cats = av2.multiselect(
             "Select Vehicle Categories to Include:",
             ["National LH", "Zonal LH", "Regional LH", "Feeder", "CO-LOADER", "OFD", "PickUp"],
-            default=["National LH", "Zonal LH", "Regional LH", "Feeder"],
+            default=["National LH", "Zonal LH", "Regional LH", "Feeder", "OFD", "PickUp"],
             key="nu2_avp_cats"
         )
         avp_underutil = av3.selectbox("Filter Underutil Status:", underutil_opts, index=underutil_opts.index(sel_underutil) if sel_underutil in underutil_opts else 0, key="nu2_avp_underutil")
@@ -12297,7 +12322,7 @@ def render_network_utilization_v2(data):
             _avp_rft_raw, avp_rft_s, avp_rft_u, _ = _filter_pair_updown_by_underutil(_avp_rft_raw, avp_rft_s, avp_rft_u, avp_underutil, util_cut)
             avp_rfd, avp_daily = _filter_rf_daywise_by_underutil(avp_rfd, avp_daily, avp_underutil, util_cut)
             _avp_md_v = set(avp_rfd['Vehicle No'].astype(str).unique().tolist()) if not avp_rfd.empty else set()
-            _avp_md_r = avp_raw[avp_raw['Final_Type'].isin(['Regional LH', 'Feeder']) & avp_raw['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY']) & avp_raw['Vehicle No'].isin(_avp_md_v)]
+            _avp_md_r = avp_raw[avp_raw['Final_Type'].isin(_DAYWISE_CATS) & avp_raw['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY']) & avp_raw['Vehicle No'].isin(_avp_md_v)]
             avp_raw = pd.concat([_avp_nat_raw, _avp_zon_raw, _avp_rft_raw, _avp_md_r], ignore_index=True)
         avp_ideas, avp_rdb, avp_rdr, avp_aud = build_dynamic_ai_fleet_optimizer(avp_raw, avp_daily, util_cut, cpk_cut)
 
