@@ -10158,8 +10158,8 @@ def build_ai_optimization_excel_bytes(df_ideas, scope_title, dur_label, high_cpk
     return buf.getvalue()
 
 
-def apply_live_cpk_overrides(df_raw_in, df_daily_in=None, overrides=None):
-    """Apply live 30-day divisor vehicles AND live Cost/Capacity corrections dynamically to BOTH Raw & Daily tables."""
+def apply_live_cpk_overrides(df_raw_in, df_daily_in=None, overrides=None, auto_backfill_blank_contracts=False):
+    """Apply live 30-day divisor vehicles, live Cost/Capacity corrections, AND optional pre-processing backfill for blank ERP contracts."""
     ovr = overrides or load_cpk_overrides()
     d30_set = set(ovr.get("divisor_30_vehicles", DEFAULT_DIVISOR_30_VEHICLES))
     corrs = ovr.get("corrections", [])
@@ -10268,6 +10268,41 @@ def apply_live_cpk_overrides(df_raw_in, df_daily_in=None, overrides=None):
                 if c_item.get('new_cost') is not None and float(c_item.get('new_cost') or 0) > 0:
                     df_d.loc[m, 'ContractCost'] = float(c_item['new_cost'])
 
+        _dct_raw = df_d.get('ContractType', pd.Series('', index=df_d.index)).fillna('').astype(str).str.strip()
+        _dct_up0 = _dct_raw.str.upper()
+        _miss_ct = _dct_up0.isin(['', 'NAN', 'NONE', 'NULL'])
+        _miss_cap = pd.to_numeric(df_d.get('Cap', 0), errors='coerce').fillna(0.0) <= 0
+        _miss_cost = pd.to_numeric(df_d.get('ContractCost', 0), errors='coerce').fillna(0.0) <= 0
+        df_d['_orig_missing_contract'] = _miss_ct | _miss_cap | _miss_cost
+        df_d['_auto_backfilled'] = False
+
+        if auto_backfill_blank_contracts and df_d['_orig_missing_contract'].any():
+            _valid_d = df_d[~df_d['_orig_missing_contract']].copy()
+            if not _valid_d.empty:
+                _v_ref = _valid_d.groupby('Vehicle No').agg(
+                    _ref_ct=('ContractType', 'last'),
+                    _ref_cap=('Cap', 'median'),
+                    _ref_cost=('ContractCost', 'median'),
+                    _ref_vt=('VehType', 'last') if 'VehType' in _valid_d.columns else ('Vehicle No', lambda s: '-')
+                )
+                _bf_mask = df_d['_orig_missing_contract'] & df_d['Vehicle No'].isin(_v_ref.index)
+                if _bf_mask.any():
+                    _v_keys = df_d.loc[_bf_mask, 'Vehicle No']
+                    _need_ct = _bf_mask & _miss_ct
+                    if _need_ct.any():
+                        df_d.loc[_need_ct, 'ContractType'] = df_d.loc[_need_ct, 'Vehicle No'].map(_v_ref['_ref_ct'])
+                    _need_cap = _bf_mask & _miss_cap
+                    if _need_cap.any():
+                        df_d.loc[_need_cap, 'Cap'] = df_d.loc[_need_cap, 'Vehicle No'].map(_v_ref['_ref_cap'])
+                    _need_cost = _bf_mask & _miss_cost
+                    if _need_cost.any():
+                        df_d.loc[_need_cost, 'ContractCost'] = df_d.loc[_need_cost, 'Vehicle No'].map(_v_ref['_ref_cost'])
+                    if 'VehType' in df_d.columns:
+                        _need_vt = _bf_mask & df_d['VehType'].fillna('').astype(str).str.strip().isin(['', '-', 'nan', 'None'])
+                        if _need_vt.any():
+                            df_d.loc[_need_vt, 'VehType'] = df_d.loc[_need_vt, 'Vehicle No'].map(_v_ref['_ref_vt'])
+                    df_d.loc[_bf_mask, '_auto_backfilled'] = True
+
         _dct = df_d.get('ContractType', pd.Series('', index=df_d.index)).fillna('').astype(str).str.strip().str.upper()
         _d_div = np.where(df_d['Vehicle No'].isin(d30_set), 30.0, 26.0)
         df_d['Divisor_Days'] = np.where(_dct.eq('FIXED PER MONTH'), _d_div.astype(int), np.where(_dct.eq('FIXED PER DAY'), 1, 0))
@@ -10278,6 +10313,133 @@ def apply_live_cpk_overrides(df_raw_in, df_daily_in=None, overrides=None):
         )
 
     return df_r, df_d
+
+
+def build_missing_contract_handoffs(df_daily_sub, df_daily_ref=None, d30_set=None, auto_backfilled=False):
+    """Build dedicated Data Handoffs table for vehicles with blank/missing ERP ContractType, 0 Capacity, or 0 Rate."""
+    if df_daily_sub is None or df_daily_sub.empty:
+        return pd.DataFrame()
+
+    d = df_daily_sub.copy()
+    d['Vehicle No'] = d.get('Vehicle No', pd.Series('', index=d.index)).fillna('').astype(str).str.strip().str.upper()
+    if '_orig_missing_contract' in d.columns:
+        miss_m = d['_orig_missing_contract'].fillna(False).astype(bool)
+    else:
+        _ct = d.get('ContractType', pd.Series('', index=d.index)).fillna('').astype(str).str.strip().str.upper()
+        _cp = pd.to_numeric(d.get('Cap', 0), errors='coerce').fillna(0.0)
+        _cs = pd.to_numeric(d.get('ContractCost', 0), errors='coerce').fillna(0.0)
+        miss_m = _ct.isin(['', 'NAN', 'NONE', 'NULL']) | (_cp <= 0) | (_cs <= 0)
+
+    bad = d[miss_m].copy()
+    if bad.empty:
+        return pd.DataFrame()
+
+    # Build reference of valid contracts from full daily table (so we can show known contract/rate on other days)
+    ref_src = df_daily_ref if (isinstance(df_daily_ref, pd.DataFrame) and not df_daily_ref.empty) else d
+    ref_src = ref_src.copy()
+    ref_src['Vehicle No'] = ref_src.get('Vehicle No', pd.Series('', index=ref_src.index)).fillna('').astype(str).str.strip().str.upper()
+    if '_orig_missing_contract' in ref_src.columns:
+        v_ref_df = ref_src[~ref_src['_orig_missing_contract'].fillna(False).astype(bool)]
+    else:
+        _rct = ref_src.get('ContractType', pd.Series('', index=ref_src.index)).fillna('').astype(str).str.strip().str.upper()
+        _rcp = pd.to_numeric(ref_src.get('Cap', 0), errors='coerce').fillna(0.0)
+        _rcs = pd.to_numeric(ref_src.get('ContractCost', 0), errors='coerce').fillna(0.0)
+        v_ref_df = ref_src[~(_rct.isin(['', 'NAN', 'NONE', 'NULL']) | (_rcp <= 0) | (_rcs <= 0))]
+
+    ref_map = {}
+    if not v_ref_df.empty:
+        for vno, vg in v_ref_df.groupby('Vehicle No'):
+            ref_map[vno] = (
+                str(vg['ContractType'].dropna().iloc[-1]) if not vg['ContractType'].dropna().empty else 'None',
+                float(pd.to_numeric(vg['Cap'], errors='coerce').median() or 0),
+                float(pd.to_numeric(vg['ContractCost'], errors='coerce').median() or 0),
+                int(vg['Date'].nunique())
+            )
+
+    d30 = set(d30_set or [])
+    bad['_dt'] = pd.to_datetime(bad.get('Date', ''), dayfirst=True, errors='coerce')
+    rows = []
+    for (ro, brn, vno), grp in bad.groupby(['RO_Clean', 'VendorBranch', 'Vehicle No'], dropna=False):
+        m_days = int(grp['Date'].nunique())
+        dts = grp['_dt'].dropna()
+        d_rng = f"{dts.min():%d-%b} to {dts.max():%d-%b}" if not dts.empty else "-"
+        m_wt = float(pd.to_numeric(grp.get('TotalWt', 0), errors='coerce').fillna(0).sum())
+        mcd_w = float(pd.to_numeric(grp.get('MCDWt', 0), errors='coerce').fillna(0).sum())
+        ofd_w = float(pd.to_numeric(grp.get('OFDWt', 0), errors='coerce').fillna(0).sum())
+        pu_w = float(pd.to_numeric(grp.get('PickupWt', 0), errors='coerce').fillna(0).sum())
+        col_w = float(pd.to_numeric(grp.get('ColoaderWt', 0), errors='coerce').fillna(0).sum())
+        ven = str(grp['VendorName'].dropna().iloc[0]) if ('VendorName' in grp.columns and not grp['VendorName'].dropna().empty) else '-'
+        cat = str(grp['Primary_Type'].dropna().iloc[0]) if ('Primary_Type' in grp.columns and not grp['Primary_Type'].dropna().empty) else '-'
+        was_bf = bool(auto_backfilled and grp.get('_auto_backfilled', pd.Series(False, index=grp.index)).any())
+
+        if vno in ref_map:
+            k_ct, k_cap, k_rate, k_vdays = ref_map[vno]
+            div_d = 30.0 if vno in d30 else 26.0
+            if k_ct.upper() == 'FIXED PER MONTH':
+                est_cost = round((k_rate / div_d) * m_days, 0)
+            elif k_ct.upper() == 'FIXED PER DAY':
+                est_cost = round(k_rate * m_days, 0)
+            else:
+                trps = float(pd.to_numeric(grp.get('NoOftrips', m_days), errors='coerce').fillna(m_days).sum())
+                est_cost = round(k_rate * max(1.0, trps), 0)
+            if was_bf:
+                h_stat = "✅ Auto-Backfilled (Verify ERP)"
+                act = f"Auto-filled using {k_ct} (₹{k_rate:,.0f}, {int(k_cap)} kg from {k_vdays} valid days) — confirm ERP contract start date"
+            else:
+                h_stat = "🟡 Excluded — Partial Contract"
+                act = f"Verify ERP master for {vno} ({m_days}d blank, {m_wt:,.0f} kg) — valid {k_ct} ₹{k_rate:,.0f} exists on {k_vdays} other days"
+        else:
+            k_ct, k_cap, k_rate, est_cost = "NOT MAPPED", 0.0, 0.0, 0.0
+            h_stat = "🔴 Excluded — No Contract in ERP"
+            act = f"Map ContractType, Capacity & Rate in ERP for {vno} ({m_days}d, {m_wt:,.0f} kg) or add Live Override in Tab 6"
+
+        rows.append({
+            "Handoff Status": h_stat,
+            "RO": str(ro),
+            "Branch": str(brn),
+            "Vehicle No": vno,
+            "Vendor": ven,
+            "Category": cat,
+            "Missing Days": m_days,
+            "Missing Date Range": d_rng,
+            "Missing Wt (kg)": int(round(m_wt)),
+            "MCD Wt": int(round(mcd_w)),
+            "OFD Wt": int(round(ofd_w)),
+            "PickUp Wt": int(round(pu_w)),
+            "Co-Load Wt": int(round(col_w)),
+            "Known Contract": k_ct,
+            "Known Cap (kg)": int(round(k_cap)),
+            "Known Rate (₹)": f"₹{k_rate:,.0f}" if k_rate > 0 else "₹0",
+            "Est. Cost Impact (₹)": f"₹{est_cost:,.0f}",
+            "Action Required": act,
+            "_sort_wt": m_wt,
+            "_est_cost": est_cost
+        })
+
+    df_h = pd.DataFrame(rows).sort_values('_sort_wt', ascending=False).reset_index(drop=True)
+    gt = {
+        "Handoff Status": "GRAND TOTAL",
+        "RO": f"{df_h['RO'].nunique()} RO(s)",
+        "Branch": f"{df_h['Branch'].nunique()} Branch(es)",
+        "Vehicle No": f"{df_h['Vehicle No'].nunique()} Veh(s)",
+        "Vendor": "-",
+        "Category": "ALL",
+        "Missing Days": int(df_h['Missing Days'].sum()),
+        "Missing Date Range": "-",
+        "Missing Wt (kg)": int(df_h['Missing Wt (kg)'].sum()),
+        "MCD Wt": int(df_h['MCD Wt'].sum()),
+        "OFD Wt": int(df_h['OFD Wt'].sum()),
+        "PickUp Wt": int(df_h['PickUp Wt'].sum()),
+        "Co-Load Wt": int(df_h['Co-Load Wt'].sum()),
+        "Known Contract": "-",
+        "Known Cap (kg)": "-",
+        "Known Rate (₹)": "-",
+        "Est. Cost Impact (₹)": f"₹{df_h['_est_cost'].sum():,.0f}",
+        "Action Required": "Verify ERP contract mapping or enable Auto-Backfill toggle"
+    }
+    df_h = df_h.drop(columns=['_sort_wt', '_est_cost'])
+    df_h = pd.concat([df_h, pd.DataFrame([gt])], ignore_index=True)
+    return df_h
 
 
 def build_pair_updown_display_table(df_seg, util_cutoff_pct=60.0):
@@ -10994,7 +11156,8 @@ def build_avp_utilization_excel_bytes(
     scope_title, dur_label, df_raw_scope, df_daily_scope,
     nat_updown, zon_updown, rf_daywise, rf_trip_updown,
     df_ideas, df_rdb, df_rdr, df_aud,
-    nat_stats, zon_stats, util_cutoff_pct=60.0, high_cpk_cutoff=5.0
+    nat_stats, zon_stats, util_cutoff_pct=60.0, high_cpk_cutoff=5.0,
+    df_handoffs=None
 ):
     """
     100% EXCEL 2013 COMPATIBLE DYNAMIC LIVE-FORMULA WORKBOOK:
@@ -11309,6 +11472,8 @@ def build_avp_utilization_excel_bytes(
             _write_exact_logical_excel_sheet(writer, df_rdr, '5B_Route_Rate_Disparity', 'Same-Route Rate Disparity Flags', util_cutoff_pct, high_cpk_cutoff)
         if isinstance(df_aud, pd.DataFrame) and not df_aud.empty:
             _write_exact_logical_excel_sheet(writer, df_aud, '5C_Data_Quality_Audit', 'Data Quality Audit Flags', util_cutoff_pct, high_cpk_cutoff)
+        if isinstance(df_handoffs, pd.DataFrame) and not df_handoffs.empty:
+            _write_exact_logical_excel_sheet(writer, df_handoffs, '5D_Handoffs_Missing_Contract', f'Data Handoffs — Missing / Blank ERP Contracts ({dur_label})', util_cutoff_pct, high_cpk_cutoff)
 
         # 6. RO All-Vehicles Master (Exact Logical Order — Cost/CPK & Util upfront!)
         if isinstance(df_daily_scope, pd.DataFrame) and not df_daily_scope.empty:
@@ -11524,12 +11689,17 @@ def render_network_utilization_v2(data):
         os.stat(_vm_nz_p).st_mtime_ns if _vm_nz_p and os.path.exists(_vm_nz_p) else 0,
         os.stat(_vm_rf_p).st_mtime_ns if _vm_rf_p and os.path.exists(_vm_rf_p) else 0,
     )
-    _nu_base_sig = (len(df_raw_orig), len(df_daily_orig), _cpk_ovr_mt, _vm_sig, st.session_state.get('username', ''), st.session_state.get('all_vendors', True))
+    auto_bf_blank = st.checkbox(
+        "🔧 Auto-Backfill Blank ERP Contract Days (fill blank ContractType/Cap/Rate from same vehicle's valid days before calculations; OFF = keep separate in Handoffs sheet)",
+        value=False,
+        key="nu2_auto_bf_blank"
+    )
+    _nu_base_sig = (len(df_raw_orig), len(df_daily_orig), _cpk_ovr_mt, _vm_sig, st.session_state.get('username', ''), st.session_state.get('all_vendors', True), auto_bf_blank)
     _nu_base_hit = st.session_state.get("_nu_enriched_base_cache_v2")
     if isinstance(_nu_base_hit, tuple) and _nu_base_hit[0] == _nu_base_sig:
         df_raw_all, df_daily_all = _nu_base_hit[1]
     else:
-        df_raw_all, df_daily_all = apply_live_cpk_overrides(df_raw_orig, df_daily_orig, cpk_ovr)
+        df_raw_all, df_daily_all = apply_live_cpk_overrides(df_raw_orig, df_daily_orig, cpk_ovr, auto_backfill_blank_contracts=auto_bf_blank)
         df_raw_all = enrich_vehicle_type_column(df_raw_all, route_col='Final_Route', pair_col='Route_Pair', vno_col='Vehicle No', cap_col='Cap', type_col='Final_Type')
         if not df_daily_all.empty:
             df_daily_all = enrich_vehicle_type_column(df_daily_all, route_col='Routes_Covered', pair_col='Routes_Covered', vno_col='Vehicle No', cap_col='Cap', type_col='Primary_Type')
@@ -11679,7 +11849,7 @@ def render_network_utilization_v2(data):
          nat_pair_sum, nat_updown, nat_stats,
          zon_pair_sum, zon_updown, zon_stats,
          rf_trip_sum, rf_trip_updown, rf_trip_stats,
-         rf_daywise, df_ideas, df_rdb, df_rdr, df_aud) = _nu_seg_hit[1]
+         rf_daywise, df_ideas, df_rdb, df_rdr, df_aud, df_handoffs) = _nu_seg_hit[1]
     else:
         nat_raw = df_rf[df_rf['Final_Type'].eq('National LH')].copy()
         zon_raw = df_rf[df_rf['Final_Type'].eq('Zonal LH')].copy()
@@ -11701,13 +11871,14 @@ def render_network_utilization_v2(data):
             df_rf = pd.concat([nat_raw, zon_raw, rf_trip_raw, _rf_md_raw], ignore_index=True)
 
         df_ideas, df_rdb, df_rdr, df_aud = build_dynamic_ai_fleet_optimizer(df_rf, df_df, util_cut, cpk_cut)
+        df_handoffs = build_missing_contract_handoffs(df_df, df_daily_all, cpk_ovr.get("divisor_30_vehicles", []), auto_backfilled=auto_bf_blank)
         st.session_state["_nu_segments_cache_v2"] = (
             _nu_flt_sig,
             (df_rf, df_df, nat_raw, zon_raw, rf_trip_raw,
              nat_pair_sum, nat_updown, nat_stats,
              zon_pair_sum, zon_updown, zon_stats,
              rf_trip_sum, rf_trip_updown, rf_trip_stats,
-             rf_daywise, df_ideas, df_rdb, df_rdr, df_aud)
+             rf_daywise, df_ideas, df_rdb, df_rdr, df_aud, df_handoffs)
         )
     filter_tag_str = f" · Underutil: {sel_underutil}" if sel_underutil != "ALL" else ""
     if sel_cat != "ALL":
@@ -11793,7 +11964,7 @@ def render_network_utilization_v2(data):
         "tab_nat": f"🚛 2. National LH ({len(nat_raw):,})",
         "tab_zon": f"🛣️ 3. Zonal LH ({len(zon_raw):,})",
         "tab_rf": f"🔄 4. Regional, Feeder & OFD ({len(rf_daywise) + len(rf_trip_sum):,})",
-        "tab_flg": f"🚩 5. Rate Disparity & Audit ({len(df_rdb) + len(df_rdr) + len(df_aud):,})",
+        "tab_flg": f"🚩 5. Rate Disparity, Audit & Handoffs ({len(df_rdb) + len(df_rdr) + len(df_aud) + max(0, len(df_handoffs) - 1):,})",
         "tab_avp": "👔 6. AVP Excel 2013 Pack & Corrections"
     }
     if st.session_state.get("nu2_active_tab") not in _nu_tab_keys:
@@ -11846,7 +12017,8 @@ def render_network_utilization_v2(data):
                         dur_lbl, df_rf, df_df,
                         nat_updown, zon_updown, rf_daywise, rf_trip_updown,
                         df_ideas, df_rdb, df_rdr, df_aud,
-                        nat_stats, zon_stats, util_cut, cpk_cut
+                        nat_stats, zon_stats, util_cut, cpk_cut,
+                        df_handoffs=df_handoffs
                     )
                 )
         if isinstance(st.session_state.get("_nu_ov_xl_cache"), tuple) and st.session_state["_nu_ov_xl_cache"][0] == _ov_sig:
@@ -12142,6 +12314,18 @@ def render_network_utilization_v2(data):
             df_df['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY'])
         ].copy() if not df_df.empty else pd.DataFrame()
         _rf_sum_df = _render_dynamic_summary_panel(_rf_all_raw, _rf_all_dly, "Regional, Feeder & OFD/PickUp (Hybrid Day-wise + Trip-wise)", "nu2_rf_sum", default_group="RO × Vehicle Category", show_cat_modes=True)
+        if isinstance(df_handoffs, pd.DataFrame) and not df_handoffs.empty:
+            _h_vehs = max(0, len(df_handoffs) - 1)
+            _h_wt = int(df_handoffs.iloc[-1]['Missing Wt (kg)'])
+            _h_cost = df_handoffs.iloc[-1]['Est. Cost Impact (₹)']
+            _h_msg = (
+                f"⚠️ **Data Handoff Alert:** **{_h_vehs} vehicle(s)** had blank/missing ERP ContractType, Capacity, or Rate "
+                f"(**{_h_wt:,} kg** | Est. Cost Impact: **{_h_cost}**). "
+                + ("Auto-Backfill is **ON** — these days are included above; verify ERP master." if auto_bf_blank else "Auto-Backfill is **OFF** — excluded from main KPIs and exported in separate `Handoffs_Missing_Contract` Excel sheet.")
+            )
+            st.warning(_h_msg)
+            with st.expander(f"📋 View Missing / Blank ERP Contract Handoffs ({_h_vehs} Vehicles · {_h_wt:,} kg)", expanded=False):
+                render_centered_html_table(df_handoffs, height=min(320, 75 + 32 * len(df_handoffs)), show_grand_total=False, csv_filename="Handoffs_Missing_Contract.csv")
         st.markdown("---")
         st.markdown("### 🔄 A. Fixed Per Month & Fixed Per Day Vehicles (Day-wise Calculation)")
         st.caption("All-Work Weight = `MCD + OFD + PickUp + Co-Loader` against `Active Days × Vehicle Capacity` · Monthly cost prorated `/26` days (or `/30` days for override vehicles).")
@@ -12189,7 +12373,7 @@ def render_network_utilization_v2(data):
             render_centered_html_table(_clean_ui_ud(rf_trip_updown), height=400, show_grand_total=False, csv_filename="Regional_Feeder_Tripwise.csv")
 
         _rfx1, _rfx2 = st.columns([2.0, 3.0])
-        _rfx_sig = ("rf_xl_v2", dur_lbl, sel_zone, sel_oro, sel_cat, sel_underutil, sel_ven, sel_cap, len(rf_daywise), len(rf_trip_updown), util_cut)
+        _rfx_sig = ("rf_xl_v3", dur_lbl, sel_zone, sel_oro, sel_cat, sel_underutil, sel_ven, sel_cap, len(rf_daywise), len(rf_trip_updown), len(df_handoffs), auto_bf_blank, util_cut)
         if _rfx1.button("📥 Prepare Regional & Feeder Styled Excel", key="nu_rf_prep_xl", type="primary", width="stretch"):
             with st.spinner("Building Regional & Feeder Styled Excel..."):
                 _rfbuf = io.BytesIO()
@@ -12203,6 +12387,8 @@ def render_network_utilization_v2(data):
                     _rf_d_raw_ex = _format_raw_daily_for_excel(_rf_all_dly)
                     if not _rf_d_raw_ex.empty:
                         _write_exact_logical_excel_sheet(_rfw, _rf_d_raw_ex, "Raw_Daily_AllWork", f"Regional & Feeder — Daily All-Work Raw ({dur_lbl}{filter_tag_str})", util_cut, cpk_cut)
+                    if isinstance(df_handoffs, pd.DataFrame) and not df_handoffs.empty:
+                        _write_exact_logical_excel_sheet(_rfw, df_handoffs, "Handoffs_Missing_Contract", f"Data Handoffs — Missing / Blank ERP Contracts ({dur_lbl}{filter_tag_str})", util_cut, cpk_cut)
                     _rf_t_raw_ex = _format_raw_trips_for_excel(_rf_all_raw)
                     if not _rf_t_raw_ex.empty:
                         _write_exact_logical_excel_sheet(_rfw, _rf_t_raw_ex, "Raw_MCD_Trips", f"Regional & Feeder — MCD Trip Raw ({dur_lbl}{filter_tag_str})", util_cut, cpk_cut)
@@ -12245,16 +12431,23 @@ def render_network_utilization_v2(data):
         else:
             render_centered_html_table(df_aud, height=300, show_grand_total=False, csv_filename="Data_Quality_Audit.csv")
 
-        if not (df_rdb.empty and df_rdr.empty and df_aud.empty):
+        st.markdown("### 📋 4. Data Handoffs — Missing / Blank ERP Contract Vehicles")
+        if df_handoffs.empty:
+            st.success("✅ Zero vehicles with blank/missing ERP ContractType, Capacity, or Rate!")
+        else:
+            render_centered_html_table(df_handoffs, height=min(340, 75 + 32 * len(df_handoffs)), show_grand_total=False, csv_filename="Handoffs_Missing_Contract.csv")
+
+        if not (df_rdb.empty and df_rdr.empty and df_aud.empty and df_handoffs.empty):
             _flx1, _flx2 = st.columns([2.0, 3.0])
-            _flx_sig = ("flg_xl_v1", dur_lbl, len(df_rdb), len(df_rdr), len(df_aud))
-            if _flx1.button("📥 Prepare Rate Disparity & Audit Excel", key="nu_flg_prep_xl", type="primary", width="stretch"):
-                with st.spinner("Building Rate Disparity & Audit Excel..."):
+            _flx_sig = ("flg_xl_v2", dur_lbl, len(df_rdb), len(df_rdr), len(df_aud), len(df_handoffs), auto_bf_blank)
+            if _flx1.button("📥 Prepare Rate Disparity, Audit & Handoffs Excel", key="nu_flg_prep_xl", type="primary", width="stretch"):
+                with st.spinner("Building Rate Disparity, Audit & Handoffs Excel..."):
                     _fbuf = io.BytesIO()
                     with pd.ExcelWriter(_fbuf, engine='xlsxwriter') as _fw:
                         if not df_rdb.empty: _write_exact_logical_excel_sheet(_fw, df_rdb, "Branch_Rate_Disparity", f"Same-Branch Rate Disparity ({dur_lbl})", util_cut, cpk_cut)
                         if not df_rdr.empty: _write_exact_logical_excel_sheet(_fw, df_rdr, "Route_Rate_Disparity", f"Same-Route Rate Disparity ({dur_lbl})", util_cut, cpk_cut)
                         if not df_aud.empty: _write_exact_logical_excel_sheet(_fw, df_aud, "Data_Quality_Audit", f"Data Quality Audit ({dur_lbl})", util_cut, cpk_cut)
+                        if not df_handoffs.empty: _write_exact_logical_excel_sheet(_fw, df_handoffs, "Handoffs_Missing_Contract", f"Data Handoffs — Missing / Blank ERP Contracts ({dur_lbl})", util_cut, cpk_cut)
                         _fl_t_ex = _format_raw_trips_for_excel(df_rf)
                         if not _fl_t_ex.empty: _write_exact_logical_excel_sheet(_fw, _fl_t_ex, "Raw_Trip_Data", f"Filtered Scope Raw Trip Data ({dur_lbl}{filter_tag_str})", util_cut, cpk_cut)
                         _fl_d_ex = _format_raw_daily_for_excel(df_df)
@@ -12325,6 +12518,7 @@ def render_network_utilization_v2(data):
             _avp_md_r = avp_raw[avp_raw['Final_Type'].isin(_DAYWISE_CATS) & avp_raw['ContractType'].str.upper().isin(['FIXED PER MONTH', 'FIXED PER DAY']) & avp_raw['Vehicle No'].isin(_avp_md_v)]
             avp_raw = pd.concat([_avp_nat_raw, _avp_zon_raw, _avp_rft_raw, _avp_md_r], ignore_index=True)
         avp_ideas, avp_rdb, avp_rdr, avp_aud = build_dynamic_ai_fleet_optimizer(avp_raw, avp_daily, util_cut, cpk_cut)
+        avp_handoffs = build_missing_contract_handoffs(avp_daily, df_daily_all, cpk_ovr.get("divisor_30_vehicles", []), auto_backfilled=auto_bf_blank)
 
         _avp_tot_c = float(avp_daily['TotalCost'].sum()) if not avp_daily.empty else float(avp_raw['Cost'].sum())
         _avp_tot_w = float(avp_daily['TotalWt'].sum()) if not avp_daily.empty else float(avp_raw['Wt'].sum())
@@ -12353,7 +12547,8 @@ def render_network_utilization_v2(data):
                         avp_scope_title, dur_lbl, avp_raw, avp_daily,
                         avp_nat_u, avp_zon_u, avp_rfd, avp_rft_u,
                         avp_ideas, avp_rdb, avp_rdr, avp_aud,
-                        avp_nat_st, avp_zon_st, util_cut, cpk_cut
+                        avp_nat_st, avp_zon_st, util_cut, cpk_cut,
+                        df_handoffs=avp_handoffs
                     )
                 )
         if isinstance(st.session_state.get("_nu2_avp_xl"), tuple) and st.session_state["_nu2_avp_xl"][0] == _avp_sig:
