@@ -360,10 +360,19 @@ theme_css = """
     }
     [data-testid="stHeader"] { background: rgba(7, 17, 31, .78); }
     [data-testid="stAppViewContainer"] { background: transparent; }
+    html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {
+        max-width: 100vw !important;
+        overflow-x: hidden !important;
+    }
     [data-testid="stMainBlockContainer"], .block-container {
-        padding-top: 2.1rem;
-        padding-bottom: 3rem;
-        max-width: 100% !important; padding-left: 0.45rem !important; padding-right: 0.45rem !important;
+        padding-top: 1.5rem;
+        padding-bottom: 2.5rem;
+        width: 100% !important;
+        max-width: 100% !important;
+        box-sizing: border-box !important;
+        padding-left: 0.8rem !important;
+        padding-right: 0.8rem !important;
+        overflow-x: hidden !important;
     }
     [data-testid="stSidebar"] {
         background: linear-gradient(180deg, var(--sidebar-1) 0%, var(--sidebar-2) 100%);
@@ -13697,24 +13706,21 @@ def render_centered_html_table(
 """.replace("__TOTAL_ALL__", str(total_all_rows)).replace("__CSV_NAME__", json.dumps(safe_csv_name))
 
     _ncols = len(cols_list)
-    if _ncols <= 7:
-        _tbl_fs, _th_fs, _th_pad, _td_pad, _th_ws, _td_ws = "13.2px", "12.5px", "12px 12px", "10px 12px", "nowrap", "nowrap"
-        _td_maxw = "none"
-    elif _ncols <= 11:
-        _tbl_fs, _th_fs, _th_pad, _td_pad, _th_ws, _td_ws = "11.8px", "11.3px", "9px 7px", "7px 7px", "normal", "normal"
-        _td_maxw = "190px"
-    elif _ncols <= 15:
-        _tbl_fs, _th_fs, _th_pad, _td_pad, _th_ws, _td_ws = "10.9px", "10.5px", "7px 5px", "6px 5px", "normal", "normal"
-        _td_maxw = "155px"
+    if _ncols <= 8:
+        _tbl_fs, _th_fs, _th_pad, _td_pad, _th_ws, _td_ws = "12.6px", "12px", "10px 10px", "8px 10px", "nowrap", "nowrap"
+        _td_maxw = "240px"
+    elif _ncols <= 12:
+        _tbl_fs, _th_fs, _th_pad, _td_pad, _th_ws, _td_ws = "11.6px", "11.2px", "8px 6px", "6px 6px", "normal", "normal"
+        _td_maxw = "175px"
     else:
-        _tbl_fs, _th_fs, _th_pad, _td_pad, _th_ws, _td_ws = "10.1px", "9.8px", "6px 4px", "5px 4px", "normal", "normal"
-        _td_maxw = "130px"
+        _tbl_fs, _th_fs, _th_pad, _td_pad, _th_ws, _td_ws = "10.8px", "10.4px", "6px 5px", "5px 5px", "normal", "normal"
+        _td_maxw = "140px"
 
     doc = (
         f'<!doctype html><html><head><meta charset="utf-8"><style>'
         f'* {{ box-sizing:border-box; }}'
-        f'html, body {{ margin:0; padding:0; background:transparent; font-family:Inter,system-ui,-apple-system,Segoe UI,Arial,sans-serif; }}'
-        f'.tbl-shell {{ border:1px solid rgba(148,163,184,0.28); border-radius:16px; overflow:hidden; background:{pal["row_even"]}; box-shadow:0 14px 36px rgba(15,23,42,0.08); }}'
+        f'html, body {{ margin:0; padding:0; width:100%; max-width:100%; overflow-x:hidden; background:transparent; font-family:Inter,system-ui,-apple-system,Segoe UI,Arial,sans-serif; }}'
+        f'.tbl-shell {{ width:100%; max-width:100%; border:1px solid rgba(148,163,184,0.28); border-radius:16px; overflow:hidden; background:{pal["row_even"]}; box-shadow:0 14px 36px rgba(15,23,42,0.08); }}'
         f'.tbl-bar {{ display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 16px; background:{bar_bg}; border-bottom:1px solid rgba(148,163,184,0.22); }}'
         f'.tbl-search {{ flex:1; max-width:440px; padding:8px 14px; border:1px solid rgba(148,163,184,0.35); border-radius:999px; font-size:13px; background:{inp_bg}; color:{pal["text"]}; outline:none; transition:all .15s; }}'
         f'.tbl-search:focus {{ border-color:#2563eb; box-shadow:0 0 0 3px rgba(37,99,235,0.14); }}'
