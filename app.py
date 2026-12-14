@@ -107,118 +107,22 @@ def _apply_center_col_config(data_obj, existing_cfg=None):
             cfg[c] = st.column_config.Column(alignment="center")
     return cfg
 
-def _extract_raw_df_from_obj(data_obj):
-    try:
-        if isinstance(data_obj, pd.DataFrame):
-            return data_obj
-        if hasattr(data_obj, "data") and isinstance(data_obj.data, pd.DataFrame):
-            return data_obj.data
-    except Exception:
-        pass
-    return None
-
-def _build_quick_styled_xlsx_bytes(df_in, sheet_name="Data"):
-    buf = io.BytesIO()
-    with pd.ExcelWriter(buf, engine="xlsxwriter") as writer:
-        if "write_styled_sheet_to_excel" in globals():
-            write_styled_sheet_to_excel(writer, df_in, sheet_name[:31], sheet_type="generic", preserve_order=True)
-        else:
-            df_in.to_excel(writer, sheet_name=sheet_name[:31], index=False)
-    return buf.getvalue()
-
-st.session_state["_tbl_bar_seq"] = 0
-
 if not getattr(st, "_trackon_center_wrapped", False):
     _orig_st_dataframe = st.dataframe
     _orig_st_data_editor = st.data_editor
 
     def _centered_st_dataframe(data=None, *args, **kwargs):
-        raw_df = _extract_raw_df_from_obj(data)
-        seq = int(st.session_state.get("_tbl_bar_seq", 0)) + 1
-        st.session_state["_tbl_bar_seq"] = seq
-        t_key = str(kwargs.get("key") or f"tbl_{seq}")
-
-        # Apply any saved user edits (bulk or single-cell) to this table
-        edits_store = st.session_state.setdefault("_trackon_table_edits", {})
-        active_df = edits_store.get(t_key, raw_df)
-        is_edited = t_key in edits_store and isinstance(active_df, pd.DataFrame)
-
-        # Render compact top action bar (Formatted XLSX Export + Bulk/Single-Cell Correction)
-        if isinstance(active_df, pd.DataFrame) and len(active_df) > 0 and len(active_df.columns) >= 2:
-            bar_c1, bar_c2, bar_c3 = st.columns([5.5, 1.4, 1.5])
-            with bar_c1:
-                if is_edited:
-                    st.caption(f"✏️ **Edited View Active** ({len(active_df):,} rows) · Click *Edit / Bulk* to reset or download.")
-            with bar_c2:
-                if hasattr(st, "popover"):
-                    with st.popover("📥 Excel (.xlsx)", use_container_width=True):
-                        if st.button("⚡ Generate Formatted .xlsx", key=f"_gen_xl_{t_key}_{seq}", use_container_width=True):
-                            st.session_state[f"_xl_bytes_{t_key}"] = _build_quick_styled_xlsx_bytes(active_df, "Trackon_Table")
-                        if st.session_state.get(f"_xl_bytes_{t_key}"):
-                            st.download_button(
-                                "⬇️ Download .xlsx",
-                                data=st.session_state[f"_xl_bytes_{t_key}"],
-                                file_name=f"Trackon_{re.sub(r'[^A-Za-z0-9_]+', '_', t_key)}.xlsx",
-                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                key=f"_dl_xl_{t_key}_{seq}",
-                                use_container_width=True,
-                                type="primary"
-                            )
-            with bar_c3:
-                if hasattr(st, "popover"):
-                    with st.popover("✏️ Edit / Bulk", use_container_width=True):
-                        st.markdown("**⚡ Bulk Correction**")
-                        b_col = st.selectbox("Column", list(active_df.columns), key=f"_bc_{t_key}_{seq}")
-                        b_find = st.text_input("Find Value (blank = ALL rows)", key=f"_bf_{t_key}_{seq}")
-                        b_repl = st.text_input("New Value", key=f"_br_{t_key}_{seq}")
-                        bc1, bc2 = st.columns(2)
-                        if bc1.button("✅ Apply Bulk", key=f"_ba_{t_key}_{seq}", type="primary", use_container_width=True):
-                            df_mod = active_df.copy()
-                            if b_find.strip() == "":
-                                df_mod[b_col] = b_repl
-                            else:
-                                mask = df_mod[b_col].astype(str).str.strip().str.casefold() == b_find.strip().casefold()
-                                df_mod.loc[mask, b_col] = b_repl
-                            edits_store[t_key] = df_mod
-                            st.session_state.pop(f"_xl_bytes_{t_key}", None)
-                            st.rerun()
-                        if bc2.button("↺ Reset", key=f"_brst_{t_key}_{seq}", use_container_width=True):
-                            edits_store.pop(t_key, None)
-                            st.session_state.pop(f"_xl_bytes_{t_key}", None)
-                            st.rerun()
-                        st.markdown("---")
-                        st.markdown("**📝 Single-Cell Live Editor**")
-                        edited_live = _orig_st_data_editor(
-                            active_df.head(300),
-                            use_container_width=True,
-                            height=300,
-                            key=f"_ed_{t_key}_{seq}"
-                        )
-                        if st.button("💾 Save Cell Edits", key=f"_bsv_{t_key}_{seq}", use_container_width=True):
-                            df_mod = active_df.copy()
-                            df_mod.iloc[:len(edited_live)] = edited_live.values
-                            edits_store[t_key] = df_mod
-                            st.session_state.pop(f"_xl_bytes_{t_key}", None)
-                            st.rerun()
-
-        # Make tables big and spacious across the screen
-        if isinstance(active_df, pd.DataFrame) and len(active_df) > 0:
-            auto_h = min(680, max(260, (len(active_df) + 1) * 38 + 26))
-            if "height" not in kwargs or (isinstance(kwargs.get("height"), int) and kwargs["height"] < 460):
-                kwargs["height"] = max(auto_h, kwargs.get("height") or 0)
-
-        render_obj = active_df if is_edited else data
-        if _COL_CFG_HAS_ALIGNMENT and render_obj is not None:
+        if _COL_CFG_HAS_ALIGNMENT and data is not None:
             orig_cc = kwargs.get("column_config")
             try:
-                kwargs["column_config"] = _apply_center_col_config(render_obj, orig_cc)
-                return _orig_st_dataframe(render_obj, *args, **kwargs)
+                kwargs["column_config"] = _apply_center_col_config(data, orig_cc)
+                return _orig_st_dataframe(data, *args, **kwargs)
             except TypeError:
                 if orig_cc is None:
                     kwargs.pop("column_config", None)
                 else:
                     kwargs["column_config"] = orig_cc
-        return _orig_st_dataframe(render_obj, *args, **kwargs)
+        return _orig_st_dataframe(data, *args, **kwargs)
 
     def _centered_st_data_editor(data, *args, **kwargs):
         if _COL_CFG_HAS_ALIGNMENT and data is not None:
@@ -360,19 +264,10 @@ theme_css = """
     }
     [data-testid="stHeader"] { background: rgba(7, 17, 31, .78); }
     [data-testid="stAppViewContainer"] { background: transparent; }
-    html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {
-        max-width: 100vw !important;
-        overflow-x: hidden !important;
-    }
     [data-testid="stMainBlockContainer"], .block-container {
-        padding-top: 1.5rem;
-        padding-bottom: 2.5rem;
-        width: 100% !important;
-        max-width: 100% !important;
-        box-sizing: border-box !important;
-        padding-left: 0.8rem !important;
-        padding-right: 0.8rem !important;
-        overflow-x: hidden !important;
+        padding-top: 2.1rem;
+        padding-bottom: 3rem;
+        max-width: 1600px;
     }
     [data-testid="stSidebar"] {
         background: linear-gradient(180deg, var(--sidebar-1) 0%, var(--sidebar-2) 100%);
@@ -508,7 +403,7 @@ if selected_theme_name == "🤍 Bright Executive":
         color: #172033;
     }
     [data-testid="stHeader"] { background: transparent !important; }
-    [data-testid="stMainBlockContainer"], .block-container { max-width:100% !important; padding-left:1rem !important; padding-right:1rem !important; padding-top:1.15rem; padding-bottom:3rem; }
+    [data-testid="stMainBlockContainer"], .block-container { max-width:1560px; padding-top:1.15rem; padding-bottom:3rem; }
     [data-testid="stSidebar"] { background:linear-gradient(180deg,#fff 0%,#f5f8fc 100%); border-right:1px solid rgba(51,65,85,.14); }
     [data-testid="stSidebar"] h1, [data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3, [data-testid="stSidebar"] h4 { font-size:1rem !important; letter-spacing:-.01em; }
     [data-testid="stSidebar"] [data-testid="stMarkdownContainer"], [data-testid="stSidebar"] p, [data-testid="stSidebar"] label,
@@ -4417,7 +4312,7 @@ def render_summary_with_raw_drilldown(summary, raw, title, raw_kind, key, match_
     if compact.empty:
         st.info('No matching raw rows were found for the selected summary line.')
         return
-    render_centered_html_table(compact, height=580)
+    render_centered_html_table(compact, height=380)
     buffer = io.BytesIO()
     with pd.ExcelWriter(buffer, engine='xlsxwriter') as writer:
         write_styled_sheet_to_excel(writer, compact, 'Focused_Raw_Data', sheet_type=raw_kind)
@@ -4453,7 +4348,7 @@ def add_total_row_cpk_df(df):
     if 'Overall Util %' in df_c.columns: tot_dict['Overall Util %'] = tot_util
     if 'Route Pair' in df_c.columns: tot_dict['Route Pair'] = 'TOTAL'
     
-    df_out = pd.concat([pd.DataFrame([tot_dict]), df_c], ignore_index=True)
+    df_out = pd.concat([df_c, pd.DataFrame([tot_dict])], ignore_index=True)
     for col in ['Overall CPK', 'Total Trip Cost']:
         if col in df_out.columns:
             df_out[col] = df_out[col].apply(lambda x: f"₹{x:.2f}" if isinstance(x, (int, float)) else x)
@@ -5215,16 +5110,13 @@ def get_processed_data_cached(file_timestamps):
         df_raw['VehicleUsageType'] = df_raw.get(get_col(df_raw, ['vehicleusagetype']) or 'VehicleUsageType', pd.Series('', index=df_raw.index)).fillna('').astype(str).str.strip().str.upper()
         df_raw['VendorBranch'] = df_raw.get(get_col(df_raw, ['vendorbranch']) or 'VendorBranch', pd.Series('', index=df_raw.index)).fillna('').astype(str).str.strip().str.upper()
 
-        cc_col = get_col(df_raw, ['contractcost'])
-        tc_col = get_col(df_raw, ['totalcost', 'amount'])
-        cost_col = cc_col or tc_col
+        cost_col = get_col(df_raw, ['contractcost', 'totalcost', 'amount'])
         wt_col = get_col(df_raw, ['weight', 'totalwt', 'mcdwt'])
         cap_col = get_col(df_raw, ['vehiclecapacity', 'capacity', 'vehcap'])
         trips_col = get_col(df_raw, ['nooftrips', 'trips'])
 
         df_raw['Trips'] = pd.to_numeric(df_raw[trips_col], errors='coerce').fillna(1) if trips_col else 1
         df_raw['ContractCost_Raw'] = pd.to_numeric(df_raw[cost_col], errors='coerce').fillna(0.0) if cost_col else 0.0
-        df_raw['TotalCost_Raw'] = pd.to_numeric(df_raw[tc_col], errors='coerce').fillna(0.0) if tc_col else 0.0
         df_raw['Wt'] = pd.to_numeric(df_raw[wt_col], errors='coerce').fillna(0.0) if wt_col else 0.0
         df_raw['Cap'] = pd.to_numeric(df_raw[cap_col], errors='coerce').fillna(0.0) if cap_col else 0.0
 
@@ -5276,18 +5168,13 @@ def get_processed_data_cached(file_timestamps):
         _u_ct = df_updn['ContractType'].str.upper()
         _u_div = np.where(df_updn['Vehicle No'].isin(_d30_set), 30.0, 26.0)
         _u_day_trips = df_updn.groupby(['Vehicle No', 'Date'])['Trips'].transform('sum').clip(lower=1)
-        _non_fixed_cost = np.where(
-            df_updn['TotalCost_Raw'] > 0,
-            df_updn['TotalCost_Raw'],
-            df_updn['ContractCost_Raw'] * df_updn['Trips']
-        )
         df_updn['Cost'] = np.where(
             _u_ct.eq('FIXED PER MONTH'),
             ((df_updn['ContractCost_Raw'] / _u_div) * df_updn['Trips']) / _u_day_trips,
             np.where(
                 _u_ct.eq('FIXED PER DAY'),
                 (df_updn['ContractCost_Raw'] * df_updn['Trips']) / _u_day_trips,
-                _non_fixed_cost
+                df_updn['ContractCost_Raw'] * df_updn['Trips']
             )
         ).round(2)
 
@@ -5313,7 +5200,7 @@ def get_processed_data_cached(file_timestamps):
             'Date', 'RefNumber', 'Final_Type', 'Zone', 'RO_Clean', 'Origin_RO', 'Dest_RO',
             'VendorBranch', 'Origin', 'Dest', 'Route_Pair', 'Direction', 'Final_Route', 'SortKey',
             'VendorName', 'Vehicle No', 'ContractType', 'VehicleUsageType',
-            'Cap', 'VehType', 'Wt', 'Trips', 'ContractCost_Raw', 'TotalCost_Raw', 'Cost'
+            'Cap', 'VehType', 'Wt', 'Trips', 'ContractCost_Raw', 'Cost'
         ]
         df_updn_save = df_updn[[c for c in raw_keep if c in df_updn.columns]].copy()
         data_for_export['CPK_Raw_Data'] = df_updn_save
@@ -6620,6 +6507,9 @@ def load_dashboard_data(page):
         ]:
             if _df_k in data and isinstance(data[_df_k], pd.DataFrame) and not data[_df_k].empty:
                 data[_df_k] = apply_custom_branch_ro_overrides_live(data[_df_k], _b_c, _r_c, 'Zone')
+        page_cache[page_cache_key] = data
+        while len(page_cache) > 10:
+            page_cache.pop(next(iter(page_cache)))
         return data
     except Exception as exc:
         logging.exception("Cannot read dashboard workbook")
@@ -6681,80 +6571,15 @@ if not data and choice not in ["🎯 My Task & Focus Hub", "🤖 AI Analyst & Le
     st.warning("No processed data for this page. Admin must upload the relevant files and process data.")
     st.stop()
 
-_tb_c1, _tb_c2, _tb_c3 = st.columns([6.4, 1.8, 1.6])
-with _tb_c1:
-    st.markdown(f"""
-    <div class="app-topline" style="margin:0;">
-      <div>
-        <div class="app-eyebrow">Trackon • Fleet Operations</div>
-        <div class="app-brandline">Command Center <span class="app-subline">Full-Screen Pro View</span></div>
-      </div>
-      <div class="app-chip">{html_module.escape(selected_theme_name)} &nbsp;·&nbsp; {html_module.escape(choice)}</div>
-    </div>
-    """, unsafe_allow_html=True)
-with _tb_c2:
-    _is_hidden_sb = st.session_state.get("trackon_hide_sidebar", False)
-    st.markdown('<div class="floating-pane-anchor"></div>', unsafe_allow_html=True)
-    _sb_lbl = "☰  SHOW LEFT PANE" if _is_hidden_sb else "⛶  HIDE LEFT PANE (FULL SCREEN)"
-    if st.button(_sb_lbl, key="toggle_left_pane_btn", use_container_width=True, type="primary"):
-        st.session_state["trackon_hide_sidebar"] = not _is_hidden_sb
-        st.rerun()
-with _tb_c3:
-    _is_lean = st.session_state.get("trackon_lean_mode", True)
-    _lean_lbl = "🧹 Lean View: ON" if _is_lean else "📊 Show All Cards"
-    if st.button(_lean_lbl, key="toggle_lean_mode_btn", use_container_width=True):
-        st.session_state["trackon_lean_mode"] = not _is_lean
-        st.rerun()
-
-_extra_ui_css = """
-<style>
-[data-testid="stToolbar"] { display: none !important; }
-[data-testid="stVerticalBlock"]:has(> .element-container .floating-pane-anchor) {
-    position: fixed !important;
-    bottom: 16px !important;
-    left: 50% !important;
-    transform: translateX(-50%) !important;
-    z-index: 999999 !important;
-    width: auto !important;
-    min-width: 260px !important;
-    background: transparent !important;
-    pointer-events: auto !important;
-}
-[data-testid="stVerticalBlock"]:has(> .element-container .floating-pane-anchor) button,
-[data-testid="stVerticalBlock"]:has(> .element-container .floating-pane-anchor) button * {
-    color: #ffffff !important;
-}
-[data-testid="stVerticalBlock"]:has(> .element-container .floating-pane-anchor) button {
-    background: linear-gradient(135deg, #0f172a 0%, #1d4ed8 55%, #0284c7 100%) !important;
-    font-size: 14px !important;
-    font-weight: 800 !important;
-    letter-spacing: 0.05em !important;
-    padding: 10px 28px !important;
-    min-height: 44px !important;
-    border-radius: 999px !important;
-    border: 1.5px solid rgba(147, 197, 253, 0.75) !important;
-    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.40), 0 0 0 3px rgba(37, 99, 235, 0.18) !important;
-    backdrop-filter: blur(8px) !important;
-    transition: transform .16s ease, box-shadow .16s ease !important;
-}
-[data-testid="stVerticalBlock"]:has(> .element-container .floating-pane-anchor) button:hover {
-    transform: translateY(-2px) scale(1.03) !important;
-    box-shadow: 0 14px 36px rgba(37, 99, 235, 0.55), 0 0 0 4px rgba(56, 189, 248, 0.25) !important;
-}
-[data-testid="stElementToolbar"] button[title*="CSV"],
-[data-testid="stElementToolbar"] button[aria-label*="CSV"],
-[data-testid="stElementToolbar"] button[title*="Download"] { display: none !important; }
-"""
-if st.session_state.get("trackon_hide_sidebar", False):
-    _extra_ui_css += """
-[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"] { display: none !important; }
-"""
-if st.session_state.get("trackon_lean_mode", True):
-    _extra_ui_css += """
-.outcome-grid { display: none !important; }
-"""
-_extra_ui_css += "</style>"
-st.markdown(_extra_ui_css, unsafe_allow_html=True)
+st.markdown(f"""
+<div class="app-topline">
+  <div>
+    <div class="app-eyebrow">Trackon • Fleet Operations</div>
+    <div class="app-brandline">Command Center <span class="app-subline">Network performance at a glance</span></div>
+  </div>
+  <div class="app-chip">{html_module.escape(selected_theme_name)} &nbsp;·&nbsp; {html_module.escape(choice)}</div>
+</div>
+""", unsafe_allow_html=True)
 
 def _default_admin_tasks_store():
     return {"seq": 1, "active_focus_id": "", "bonus_bank": {}, "shifts": {}, "parking_lot": [], "tasks": []}
@@ -10412,15 +10237,13 @@ def apply_live_cpk_overrides(df_raw_in, df_daily_in=None, overrides=None, auto_b
         _div_r = np.where(df_r['Vehicle No'].isin(d30_set), 30.0, 26.0)
         _day_t = df_r.groupby(['Vehicle No', 'Date'])['Trips'].transform('sum').clip(lower=1)
         df_r['Divisor_Days'] = np.where(_ct_up.eq('FIXED PER MONTH'), _div_r.astype(int), np.where(_ct_up.eq('FIXED PER DAY'), 1, 0))
-        _tc_raw = pd.to_numeric(df_r.get('TotalCost_Raw', 0), errors='coerce').fillna(0.0)
-        _live_non_fixed = np.where(_tc_raw > 0, _tc_raw, df_r['ContractCost_Raw'] * df_r['Trips'])
         df_r['Cost'] = np.where(
             _ct_up.eq('FIXED PER MONTH'),
             ((df_r['ContractCost_Raw'] / _div_r) * df_r['Trips']) / _day_t,
             np.where(
                 _ct_up.eq('FIXED PER DAY'),
                 (df_r['ContractCost_Raw'] * df_r['Trips']) / _day_t,
-                _live_non_fixed
+                df_r['ContractCost_Raw'] * df_r['Trips']
             )
         ).round(2)
 
@@ -10640,10 +10463,8 @@ def build_pair_updown_display_table(df_seg, util_cutoff_pct=60.0):
         stats["total_pair_caps"] += 1
         if 'VehType' not in p_grp.columns:
             p_grp = p_grp.assign(VehType='')
-        p_grp = p_grp.assign(_paid_trips=np.where(p_grp['Cost'] > 0, p_grp['Trips'], 0))
         dir_agg = p_grp.groupby(['Direction', 'Final_Route', 'Origin', 'Dest', 'Origin_RO', 'Dest_RO'], dropna=False).agg(
             Trips=('Trips', 'sum'),
-            Paid_Trips=('_paid_trips', 'sum'),
             Total_Wt=('Wt', 'sum'),
             Total_Cost=('Cost', 'sum'),
             VehType=('VehType', lambda s: ', '.join(sorted(set(x for x in s.dropna().astype(str).str.strip() if x and x != '-'))[:2]) or '-'),
@@ -10653,7 +10474,7 @@ def build_pair_updown_display_table(df_seg, util_cutoff_pct=60.0):
         dir_agg['Util_Pct'] = np.where(dir_agg['Total_Cap'] > 0, dir_agg['Total_Wt'] / dir_agg['Total_Cap'] * 100.0, 0.0)
         dir_agg['CPK'] = np.where(dir_agg['Total_Wt'] > 0, dir_agg['Total_Cost'] / dir_agg['Total_Wt'], 0.0)
         dir_agg['Avg_Wt'] = np.where(dir_agg['Trips'] > 0, dir_agg['Total_Wt'] / dir_agg['Trips'], 0.0)
-        dir_agg['Per_Trip_Cost'] = np.where(dir_agg['Paid_Trips'] > 0, dir_agg['Total_Cost'] / dir_agg['Paid_Trips'], np.where(dir_agg['Trips'] > 0, dir_agg['Total_Cost'] / dir_agg['Trips'], 0.0))
+        dir_agg['Per_Trip_Cost'] = np.where(dir_agg['Trips'] > 0, dir_agg['Total_Cost'] / dir_agg['Trips'], 0.0)
 
         side_agg = p_grp.groupby('Direction').agg(Trips=('Trips', 'sum'), Wt=('Wt', 'sum'), Cost=('Cost', 'sum')).reset_index()
         side_agg['Cap'] = side_agg['Trips'] * cap_val
@@ -10752,8 +10573,7 @@ def build_pair_updown_display_table(df_seg, util_cutoff_pct=60.0):
             })
 
         p_avg_wt = (p_wt / p_trips) if p_trips > 0 else 0.0
-        _p_paid_t = float(p_grp['_paid_trips'].sum())
-        p_ptc = (p_cost / _p_paid_t) if _p_paid_t > 0 else ((p_cost / p_trips) if p_trips > 0 else 0.0)
+        p_ptc = (p_cost / p_trips) if p_trips > 0 else 0.0
         updown_rows.append({
             "Route Pair": f"↳ {pair} TOTAL", "Route": f"{len(dir_agg)} Route(s) Combined",
             "CPK": f"₹{p_cpk:.2f}", "Per Trip Cost": f"₹{p_ptc:,.0f}",
@@ -12098,7 +11918,7 @@ def render_network_utilization_v2(data):
         s9.metric("Total Util % · CPK", f"{kpi['util_pct']:.1f}%", delta=f"CPK ₹{kpi['cpk']:.2f}/kg", delta_color="off")
 
         if not df_sum_tbl.empty:
-            render_centered_html_table(df_sum_tbl, height=min(420, 95 + 34 * len(df_sum_tbl)), show_grand_total=True, csv_filename=f"{panel_key}_Summary.csv")
+            render_centered_html_table(df_sum_tbl, height=min(380, 75 + 32 * len(df_sum_tbl)), show_grand_total=False, csv_filename=f"{panel_key}_Summary.csv")
             _sx_sig = (panel_key, pick_grp, dur_lbl, sel_underutil, sel_cat, len(df_sum_tbl), int(round(kpi['total_cost'])))
             if g_c2.button(f"📥 Prepare Summary + Raw Excel", key=f"{panel_key}_prep_sum_xl", width="stretch"):
                 _sbuf = io.BytesIO()
@@ -12279,7 +12099,7 @@ def render_network_utilization_v2(data):
                 if not q_sub.empty:
                     _, q_ud, _ = build_pair_updown_display_table(q_sub, util_cut)
                     if not q_ud.empty:
-                        render_centered_html_table(_clean_ui_ud(q_ud), height=300, show_grand_total=True)
+                        render_centered_html_table(_clean_ui_ud(q_ud), height=260, show_grand_total=False)
 
             elif not qa_preset.startswith("--"):
                 comb_pairs = pd.concat([
@@ -12288,16 +12108,16 @@ def render_network_utilization_v2(data):
                 ], ignore_index=True)
                 if qa_preset == "🔴 Top 10 Failures (<60% Util)" and not comb_pairs.empty:
                     show_q = comb_pairs[comb_pairs['_sort_u'] < util_cut].sort_values('_sort_u').head(10).drop(columns=['_sort_u', '_num_cpk', '_num_cost'], errors='ignore')
-                    render_centered_html_table(show_q, height=340, show_grand_total=True)
+                    render_centered_html_table(show_q, height=300, show_grand_total=False)
                 elif qa_preset == "🏆 Top 10 Star Achievements (≥80% Util)" and not comb_pairs.empty:
                     show_q = comb_pairs[comb_pairs['_sort_u'] >= 80.0].sort_values('_sort_u', ascending=False).head(10).drop(columns=['_sort_u', '_num_cpk', '_num_cost'], errors='ignore')
-                    render_centered_html_table(show_q, height=340, show_grand_total=True)
+                    render_centered_html_table(show_q, height=300, show_grand_total=False)
                 elif qa_preset == "⚖️ Worst Backhaul Imbalance Gaps":
                     bh_all = nat_stats.get('backhaul_alerts', []) + zon_stats.get('backhaul_alerts', [])
-                    render_centered_html_table(pd.DataFrame(bh_all).sort_values('Empty Capacity (MT)', ascending=False).head(12) if bh_all else pd.DataFrame(), height=300, show_grand_total=True)
+                    render_centered_html_table(pd.DataFrame(bh_all).sort_values('Empty Capacity (MT)', ascending=False).head(12) if bh_all else pd.DataFrame(), height=300, show_grand_total=False)
                 elif qa_preset == "💸 Highest CPK Routes (>₹5/kg)" and not comb_pairs.empty:
                     show_q = comb_pairs[comb_pairs['_num_cpk'] > cpk_cut].sort_values('_num_cpk', ascending=False).head(12).drop(columns=['_sort_u', '_num_cpk', '_num_cost'], errors='ignore')
-                    render_centered_html_table(show_q, height=340, show_grand_total=True)
+                    render_centered_html_table(show_q, height=300, show_grand_total=False)
                 elif qa_preset == "🏢 RO Ranking (Worst to Best)" and not nz_comb.empty:
                     rg_q = nz_comb.groupby('Origin_RO').agg(Trips=('Trips','sum'), Wt=('Wt','sum'), Cap=('Cap', lambda s: float((s*nz_comb.loc[s.index,'Trips']).sum())), Cost=('Cost','sum')).reset_index()
                     rg_q['Util_N'] = np.where(rg_q['Cap']>0, rg_q['Wt']/rg_q['Cap']*100, 0)
@@ -12341,7 +12161,7 @@ def render_network_utilization_v2(data):
                 df_fc['Util %'] = df_fc['Util %'].apply(lambda x: f"{x:.1f}%")
                 df_fc['CPK'] = df_fc['CPK'].apply(lambda x: f"₹{x:.2f}")
                 df_fc['Total Cost'] = df_fc['Total Cost'].apply(lambda x: f"₹{x:,.0f}")
-                render_centered_html_table(df_fc, height=330, show_grand_total=True)
+                render_centered_html_table(df_fc, height=290, show_grand_total=False)
             else:
                 st.success("Zero both-side underutilized routes!")
         with a_col:
@@ -12351,7 +12171,7 @@ def render_network_utilization_v2(data):
                 df_ac['Util %'] = df_ac['Util %'].apply(lambda x: f"{x:.1f}%")
                 df_ac['CPK'] = df_ac['CPK'].apply(lambda x: f"₹{x:.2f}")
                 df_ac['Total Cost'] = df_ac['Total Cost'].apply(lambda x: f"₹{x:,.0f}")
-                render_centered_html_table(df_ac, height=330, show_grand_total=True)
+                render_centered_html_table(df_ac, height=290, show_grand_total=False)
             else:
                 st.info("No ≥80% star pairs in active filter.")
 
@@ -12386,7 +12206,7 @@ def render_network_utilization_v2(data):
             show_ideas = (df_ideas if pick_ic == "ALL IDEAS" else df_ideas[df_ideas['Category'].eq(pick_ic)]).copy().reset_index(drop=True)
             show_ideas['Est. Monthly Saving'] = show_ideas['Est. Monthly Saving'].apply(lambda x: f"₹{float(x):,.0f}")
             ai_f2.caption(f"Showing **{len(show_ideas)}** actionable recommendations (sorted by Priority & highest monthly ₹ saving).")
-            render_centered_html_table(show_ideas, height=420, show_grand_total=True, csv_filename="AI_Fleet_Optimization_Ideas.csv")
+            render_centered_html_table(show_ideas, height=380, show_grand_total=False, csv_filename="AI_Fleet_Optimization_Ideas.csv")
 
             _aix1, _aix2 = st.columns([2.1, 2.9])
             _ai_src_xl = df_ideas if pick_ic == "ALL IDEAS" else df_ideas[df_ideas['Category'].eq(pick_ic)].reset_index(drop=True)
@@ -12428,7 +12248,7 @@ def render_network_utilization_v2(data):
         _seg_sum_df = _render_dynamic_summary_panel(seg_raw, None, f"{seg_name}", f"{t_key}_sum", default_group="RO", show_cat_modes=False)
         st.markdown("---")
         st.markdown(f"### 🔄 {seg_name} — Capacity-wise UP / DOWN Breakdown (Sorted: Pair → Capacity → UP/DOWN)")
-        render_centered_html_table(_clean_ui_ud(seg_updown), height=560, show_grand_total=True, csv_filename=f"{seg_name.replace(' ', '_')}_Pair_UP_DOWN.csv")
+        render_centered_html_table(_clean_ui_ud(seg_updown), height=480, show_grand_total=False, csv_filename=f"{seg_name.replace(' ', '_')}_Pair_UP_DOWN.csv")
 
         _lx1, _lx2 = st.columns([1.9, 3.1])
         _lx_sig = (t_key, dur_lbl, sel_zone, sel_oro, sel_cat, sel_underutil, sel_ven, sel_cap, len(seg_updown), len(seg_raw), util_cut)
@@ -12461,7 +12281,7 @@ def render_network_utilization_v2(data):
             )
 
         with st.expander(f"📋 Compact Pair Summary ({len(seg_pair_sum)} Pair+Capacity Combos)", expanded=False):
-            render_centered_html_table(seg_pair_sum.drop(columns=['_sort_u', '_num_cpk', '_num_cost'], errors='ignore'), height=400, show_grand_total=True)
+            render_centered_html_table(seg_pair_sum.drop(columns=['_sort_u', '_num_cpk', '_num_cost'], errors='ignore'), height=340, show_grand_total=False)
 
         st.markdown(f"### 🔍 1-Click Raw Trip Drill-Down ({seg_name})")
         dr1, dr2 = st.columns([1.6, 1.4])
@@ -12475,7 +12295,7 @@ def render_network_utilization_v2(data):
             clean_cols = ['Route_Pair', 'Final_Route', 'CPK', 'Cost', 'Util %', 'Cap', 'VehType', 'Wt', 'Date', 'Vehicle No', 'Origin_RO', 'Dest_RO', 'VendorName', 'ContractType', 'VehicleUsageType', 'RefNumber']
             raw_disp = sub_p[[c for c in clean_cols if c in sub_p.columns]].rename(columns={'Route_Pair': 'Route Pair', 'Origin_RO': 'Origin RO', 'Dest_RO': 'Dest RO', 'Final_Route': 'Route', 'Cap': 'Capacity', 'VehType': 'Vehicle Type', 'Wt': 'Weight', 'Cost': 'Trip Cost'})
             if 'Trip Cost' in raw_disp.columns: raw_disp['Trip Cost'] = raw_disp['Trip Cost'].apply(lambda x: f"₹{float(x):,.0f}")
-            render_centered_html_table(raw_disp.reset_index(drop=True), height=420, show_grand_total=True, csv_filename=f"Raw_{pick_p}.csv")
+            render_centered_html_table(raw_disp.reset_index(drop=True), height=380, show_grand_total=False, csv_filename=f"Raw_{pick_p}.csv")
 
     if active_nu_tab == 'tab_nat':
         _render_lh_pair_tab("National LH", nat_raw, nat_pair_sum, nat_updown, nat_stats, "nat2")
@@ -12504,7 +12324,7 @@ def render_network_utilization_v2(data):
             )
             st.warning(_h_msg)
             with st.expander(f"📋 View Missing / Blank ERP Contract Handoffs ({_h_vehs} Vehicles · {_h_wt:,} kg)", expanded=False):
-                render_centered_html_table(df_handoffs, height=min(320, 75 + 32 * len(df_handoffs)), show_grand_total=True, csv_filename="Handoffs_Missing_Contract.csv")
+                render_centered_html_table(df_handoffs, height=min(320, 75 + 32 * len(df_handoffs)), show_grand_total=False, csv_filename="Handoffs_Missing_Contract.csv")
         st.markdown("---")
         st.markdown("### 🔄 A. Fixed Per Month & Fixed Per Day Vehicles (Day-wise Calculation)")
         st.caption("All-Work Weight = `MCD + OFD + PickUp + Co-Loader` against `Active Days × Vehicle Capacity` · Monthly cost prorated `/26` days (or `/30` days for override vehicles).")
@@ -12520,7 +12340,7 @@ def render_network_utilization_v2(data):
             rf6.metric("Weighted CPK", f"₹{(rf_daywise['_num_cost'].sum()/rf_daywise['_num_wt'].sum() if rf_daywise['_num_wt'].sum()>0 else 0):.2f}/kg")
 
             rf_disp_clean = rf_daywise.drop(columns=['_num_util', '_num_mcd_util', '_num_cost', '_num_rate', '_num_wt', '_num_cpk'], errors='ignore')
-            render_centered_html_table(rf_disp_clean, height=520, show_grand_total=True, csv_filename="Regional_Feeder_Daywise.csv")
+            render_centered_html_table(rf_disp_clean, height=440, show_grand_total=False, csv_filename="Regional_Feeder_Daywise.csv")
 
             st.markdown("#### 🔍 1-Click Vehicle Raw Drill-Down (Daily All-Work + Individual MCD Trips)")
             pick_v = st.selectbox("Select Vehicle No:", ["-- Select Vehicle --"] + rf_daywise['Vehicle No'].tolist(), key="nu2_rf_drill_veh")
@@ -12533,7 +12353,7 @@ def render_network_utilization_v2(data):
                         dcols = ['Date', 'TotalCost', 'Util %', 'Cap', 'VehType', 'TotalWt', 'MCDWt', 'OFDWt', 'PickupWt', 'ColoaderWt', 'ContractType', 'Divisor_Days', 'RO_Clean', 'VendorBranch']
                         vd_disp = sub_vd[[c for c in dcols if c in sub_vd.columns]].rename(columns={'VehType': 'Vehicle Type', 'RO_Clean': 'RO', 'VendorBranch': 'Branch', 'Divisor_Days': 'Divisor', 'TotalCost': 'Day Cost'})
                         vd_disp['Day Cost'] = vd_disp['Day Cost'].apply(lambda x: f"₹{float(x):,.0f}")
-                        render_centered_html_table(vd_disp.reset_index(drop=True), height=380, show_grand_total=True)
+                        render_centered_html_table(vd_disp.reset_index(drop=True), height=340, show_grand_total=False)
                 with vd2:
                     sub_vt = df_rf[df_rf['Vehicle No'].eq(pick_v)].copy()
                     if not sub_vt.empty:
@@ -12542,14 +12362,14 @@ def render_network_utilization_v2(data):
                         tcols = ['Route_Pair', 'Final_Route', 'CPK', 'Cost', 'Util %', 'Cap', 'VehType', 'Wt', 'Date', 'Final_Type', 'Origin_RO', 'VehicleUsageType', 'RefNumber']
                         vt_disp = sub_vt[[c for c in tcols if c in sub_vt.columns]].rename(columns={'Route_Pair': 'Route Pair', 'VehType': 'Vehicle Type', 'Final_Type': 'Type', 'Origin_RO': 'Origin RO', 'Final_Route': 'Route', 'Cost': 'Alloc. Cost'})
                         vt_disp['Alloc. Cost'] = vt_disp['Alloc. Cost'].apply(lambda x: f"₹{float(x):,.0f}")
-                        render_centered_html_table(vt_disp.reset_index(drop=True), height=380, show_grand_total=True)
+                        render_centered_html_table(vt_disp.reset_index(drop=True), height=340, show_grand_total=False)
 
         st.markdown("---")
         st.markdown("### 🛣️ B. Fixed Per Trip Regional & Feeder Vehicles (Trip-wise Route Pair UP / DOWN)")
         if rf_trip_updown.empty:
             st.info("No Fixed Per Trip Regional/Feeder records in active scope.")
         else:
-            render_centered_html_table(_clean_ui_ud(rf_trip_updown), height=480, show_grand_total=True, csv_filename="Regional_Feeder_Tripwise.csv")
+            render_centered_html_table(_clean_ui_ud(rf_trip_updown), height=400, show_grand_total=False, csv_filename="Regional_Feeder_Tripwise.csv")
 
         _rfx1, _rfx2 = st.columns([2.0, 3.0])
         _rfx_sig = ("rf_xl_v3", dur_lbl, sel_zone, sel_oro, sel_cat, sel_underutil, sel_ven, sel_cap, len(rf_daywise), len(rf_trip_updown), len(df_handoffs), auto_bf_blank, util_cut)
@@ -12593,7 +12413,7 @@ def render_network_utilization_v2(data):
             rdb_u = df_rdb.copy()
             for c_m in ['Min Rate', 'Max Rate', 'Est. Monthly Saving']:
                 if c_m in rdb_u.columns: rdb_u[c_m] = rdb_u[c_m].apply(lambda x: f"₹{float(x):,.0f}")
-            render_centered_html_table(rdb_u, height=400, show_grand_total=True, csv_filename="Branch_Rate_Disparity_Flags.csv")
+            render_centered_html_table(rdb_u, height=360, show_grand_total=False, csv_filename="Branch_Rate_Disparity_Flags.csv")
 
         st.markdown("### 💸 2. Same-Route + Capacity Trip Rate Disparity (National & Zonal)")
         if df_rdr.empty:
@@ -12602,7 +12422,7 @@ def render_network_utilization_v2(data):
             rdr_u = df_rdr.copy()
             for c_m in ['Min Rate', 'Max Rate', 'Diff / Trip', 'Est. Monthly Saving']:
                 if c_m in rdr_u.columns: rdr_u[c_m] = rdr_u[c_m].apply(lambda x: f"₹{float(x):,.0f}")
-            render_centered_html_table(rdr_u, height=360, show_grand_total=True, csv_filename="Route_Rate_Disparity_Flags.csv")
+            render_centered_html_table(rdr_u, height=300, show_grand_total=False, csv_filename="Route_Rate_Disparity_Flags.csv")
 
         st.markdown("### ⚠️ 3. Data Quality Audit (₹0 Cost · Non-Standard Capacity · >150% Overload)")
         if df_aud.empty:
@@ -12614,7 +12434,7 @@ def render_network_utilization_v2(data):
         if df_handoffs.empty:
             st.success("✅ Zero vehicles with blank/missing ERP ContractType, Capacity, or Rate!")
         else:
-            render_centered_html_table(df_handoffs, height=min(340, 75 + 32 * len(df_handoffs)), show_grand_total=True, csv_filename="Handoffs_Missing_Contract.csv")
+            render_centered_html_table(df_handoffs, height=min(340, 75 + 32 * len(df_handoffs)), show_grand_total=False, csv_filename="Handoffs_Missing_Contract.csv")
 
         if not (df_rdb.empty and df_rdr.empty and df_aud.empty and df_handoffs.empty):
             _flx1, _flx2 = st.columns([2.0, 3.0])
@@ -13059,135 +12879,48 @@ def render_ops_remark_gauges(ops_outcome_counts, ops_total_trips, ops_outcome_la
     </script></body></html>'''
     st.components.v1.html(markup, height=frame_height, scrolling=False)
 
-def _extract_inline_grand_total_row(df_in):
-    """If df_in already contains a TOTAL / GRAND TOTAL row (top or bottom), pop it out so it renders as the sticky 2nd row."""
-    if df_in is None or df_in.empty or len(df_in) < 2:
-        return df_in, None
-    cols = list(df_in.columns)
-    first_col = cols[0]
-    gt_tokens = {'TOTAL', 'GRAND TOTAL', 'NETWORK TOTAL', 'TOTAL SAVINGS'}
-    check_cols = [first_col] + [c for c in ('VendorRO', 'RO Name', 'Route Path', 'Origin RO', 'Route Pair', 'RO') if c in cols and c != first_col]
-    for idx_pos in (0, len(df_in) - 1):
-        row = df_in.iloc[idx_pos]
-        if any(str(row.get(c, '')).strip().upper() in gt_tokens for c in check_cols):
-            gt_dict = {}
-            for c in cols:
-                v = row[c]
-                if v is None or (not isinstance(v, (list, dict)) and pd.isna(v)):
-                    gt_dict[c] = ''
-                elif isinstance(v, (int, np.integer)):
-                    gt_dict[c] = f"{int(v):,}"
-                elif isinstance(v, (float, np.floating)):
-                    gt_dict[c] = f"{int(v):,}" if float(v).is_integer() else f"{float(v):,.2f}"
-                else:
-                    gt_dict[c] = str(v).strip()
-            rem_df = df_in.drop(df_in.index[idx_pos]).reset_index(drop=True)
-            return rem_df, gt_dict
-    return df_in, None
-
-
 def _compute_grand_total_row(df_in):
-    """Compute a smart GRAND TOTAL dict (2nd row) for any summable table; returns None for config/log/reference tables."""
+    """Compute a smart GRAND TOTAL dict for any summary or detail DataFrame."""
     if df_in is None or df_in.empty or len(df_in) < 2:
         return None
     cols = list(df_in.columns)
     first_col = cols[0]
-
-    # Skip non-summable config/reference/log/text tables
-    non_summable_first = {
-        'Route Code', 'User ID', 'Global Mapping', 'My Mapping', 'Tracker Name', 'S.No.',
-        'Timestamp (IST)', 'Check', 'Issue', 'Metric', 'Metric / Control Check', 'Section',
-        'Priority', 'Task ID', 'Rule', 'Field'
-    }
+    # Skip if table already has a TOTAL / GRAND TOTAL row
+    try:
+        tail_vals = df_in.iloc[-1].astype(str).str.strip().str.upper().tolist()
+        if any(v in ('TOTAL', 'GRAND TOTAL') for v in tail_vals):
+            return None
+    except Exception:
+        pass
+    # Skip non-summable config/reference tables
+    non_summable_first = {'Route Code', 'User ID', 'Global Mapping', 'My Mapping', 'Tracker Name', 'S.No.'}
     if first_col in non_summable_first:
         return None
 
-    # Exclude inline subtotal rows (e.g. "↳ DELAP-BKLH TOTAL" or Side == "UP+DOWN") to prevent double-counting
-    fc_s = df_in[first_col].fillna('').astype(str).str.strip().str.upper()
-    is_sub = fc_s.str.startswith('↳') | fc_s.str.endswith(' TOTAL')
-    if 'Side' in cols:
-        is_sub = is_sub | df_in['Side'].fillna('').astype(str).str.strip().str.upper().eq('UP+DOWN')
-    df_calc = df_in[~is_sub].copy() if is_sub.any() else df_in
-    if df_calc.empty or len(df_calc) < 2:
-        return None
-
-    def _col_to_num(col_name):
-        if col_name not in cols:
-            return pd.Series(dtype=float)
-        s = df_calc[col_name]
-        if pd.api.types.is_numeric_dtype(s):
-            return pd.to_numeric(s, errors='coerce').fillna(0.0)
-        return pd.to_numeric(
-            s.fillna('').astype(str).str.replace('₹', '', regex=False).str.replace(',', '', regex=False).str.strip(),
-            errors='coerce'
-        ).fillna(0.0)
-
     # Identify denominator column for weighted % (count) columns
     denom_col = next((c for c in ['Total Trips', 'Total_Trips', 'Total Bills', 'Trips', 'Overall Trips'] if c in cols), None)
-    denom_total = float(_col_to_num(denom_col).sum()) if denom_col else 0.0
-
-    # Pre-compute weighted Network Utilization totals (Wt, Cap, Cost, Trips) if present
-    wt_col = next((c for c in ['Carried Wt', 'Total Carried Wt', 'All-Work Wt', 'TotalWt', 'Weight', 'Weight (kg)', 'MCD Wt'] if c in cols), None)
-    cap_col = next((c for c in ['Total Cap', 'Total Capacity', 'Total Cap (kg)', 'Capacity', 'Cap'] if c in cols), None)
-    cost_col = next((c for c in ['Total Cost', 'Total Trip Cost', 'Total Cost (₹)', 'Trip Cost', 'Day Cost', 'Alloc. Cost', 'Cost', 'Amount'] if c in cols), None)
-    tot_wt = float(_col_to_num(wt_col).sum()) if wt_col else 0.0
-    tot_cap = float(_col_to_num(cap_col).sum()) if cap_col else 0.0
-    tot_cost = float(_col_to_num(cost_col).sum()) if cost_col else 0.0
-    paid_trips = 0.0
-    if denom_col and cost_col:
-        _c_ser = _col_to_num(cost_col)
-        _t_ser = _col_to_num(denom_col)
-        paid_trips = float(_t_ser[_c_ser > 0].sum())
+    denom_total = 0.0
+    if denom_col:
+        denom_total = float(pd.to_numeric(df_in[denom_col], errors='coerce').fillna(0).sum())
 
     total_row = {c: '' for c in cols}
-    total_row[first_col] = f"GRAND TOTAL ({len(df_calc):,})"
+    total_row[first_col] = f"GRAND TOTAL ({len(df_in):,})"
     has_any_metric = False
 
     skip_sum_cols = {
         'Invoice Id', 'Bill No.', 'MasterCDNo', 'RouteCode', 'VehicleNo', 'Vehicle No',
-        'Days Pending', 'Hold Key', 'ROs', 'Routes', 'Vendors', 'Unique Vendors', 'VehCap (Base)',
-        'Capacity', 'Capacity (kg)', 'Cap', 'Divisor', 'Divisor_Days', 'Repeat Days', 'Late Days',
-        'Avg Pending Days', 'Max Streak', 'Contract Cost', 'Monthly Rate', 'Per Day Cost'
-    }
-    currency_cols = {
-        'Amount', 'Base Amount', 'Total Trip Cost', 'Total Cost', 'Total Cost (₹)',
-        'Trip Cost', 'Day Cost', 'Alloc. Cost', 'Cost', 'Partial Payment',
-        'Balance Payable Amount', 'Stuck Amount', 'Est. Monthly Saving', 'Monthly Savings'
+        'Days Pending', 'Hold Key', 'ROs', 'Routes', 'Vendors', 'Unique Vendors', 'VehCap (Base)'
     }
 
     for col in cols[1:]:
-        c_low = col.lower()
-        # Weighted Utilization %
-        if ('util' in c_low and '%' in c_low) and tot_cap > 0 and tot_wt > 0:
-            total_row[col] = f"{(tot_wt / tot_cap * 100.0):.1f}%"
-            has_any_metric = True
-            continue
-        # Weighted CPK (₹/kg = Total Cost / Total Weight)
-        if 'cpk' in c_low and tot_wt > 0 and tot_cost > 0:
-            total_row[col] = f"₹{(tot_cost / tot_wt):.2f}"
-            has_any_metric = True
-            continue
-        # Weighted Per Trip Cost (Paid Trips)
-        if 'per trip' in c_low and tot_cost > 0:
-            _pt_den = paid_trips if paid_trips > 0 else denom_total
-            if _pt_den > 0:
-                total_row[col] = f"₹{(tot_cost / _pt_den):,.0f}"
-                has_any_metric = True
-                continue
-        # Weighted Avg Wt / Trip
-        if 'avg wt' in c_low and tot_wt > 0 and denom_total > 0:
-            total_row[col] = f"{int(round(tot_wt / denom_total)):,}"
-            has_any_metric = True
-            continue
-
         if col in skip_sum_cols:
             total_row[col] = '—'
             continue
-        ser = df_calc[col]
+        ser = df_in[col]
         # 1. Pure numeric column
         if pd.api.types.is_numeric_dtype(ser):
             val_sum = float(pd.to_numeric(ser, errors='coerce').fillna(0).sum())
-            if col in currency_cols:
+            if col in ('Amount', 'Base Amount', 'Total Trip Cost', 'Cost', 'Partial Payment', 'Balance Payable Amount'):
                 total_row[col] = f"₹{val_sum:,.2f}"
             elif val_sum.is_integer():
                 total_row[col] = f"{int(val_sum):,}"
@@ -13206,11 +12939,13 @@ def _compute_grand_total_row(df_in):
         pct_cnt_matches = sample_nonempty.str.extract(r'^\s*-?\d+(?:\.\d+)?%\s*\((\d[\d,]*)\)\s*$')[0]
         if pct_cnt_matches.notna().sum() >= max(1, int(len(sample_nonempty) * 0.6)):
             cnt_sum = int(pct_cnt_matches.dropna().str.replace(',', '', regex=False).astype(int).sum())
+            # Use matching period denominator if column is Prev 7D / Curr 7D
+            c_low = col.lower()
             use_denom = denom_total
             if 'prev 7d' in c_low and 'Prev 7D Trips' in cols:
-                use_denom = float(_col_to_num('Prev 7D Trips').sum())
+                use_denom = float(pd.to_numeric(df_in['Prev 7D Trips'], errors='coerce').fillna(0).sum())
             elif 'curr 7d' in c_low and 'Curr 7D Trips' in cols:
-                use_denom = float(_col_to_num('Curr 7D Trips').sum())
+                use_denom = float(pd.to_numeric(df_in['Curr 7D Trips'], errors='coerce').fillna(0).sum())
             if use_denom > 0:
                 total_row[col] = f"{(cnt_sum / use_denom * 100.0):.1f}% ({cnt_sum:,})"
             else:
@@ -13218,12 +12953,11 @@ def _compute_grand_total_row(df_in):
             has_any_metric = True
             continue
 
-        # Pattern B: "₹1,234.50" or "₹1,234"
-        if sample_nonempty.str.startswith('₹').mean() >= 0.7 and 'cpk' not in c_low and 'per trip' not in c_low and 'rate' not in c_low:
+        # Pattern B: "₹1,234.50"
+        if sample_nonempty.str.startswith('₹').mean() >= 0.7 and 'cpk' not in col.lower() and 'per trip' not in col.lower():
             nums = pd.to_numeric(sample_nonempty.str.replace('₹', '', regex=False).str.replace(',', '', regex=False), errors='coerce')
             if nums.notna().any():
-                s_v = float(nums.sum())
-                total_row[col] = f"₹{s_v:,.0f}" if s_v >= 1000 and s_v.is_integer() else f"₹{s_v:,.2f}"
+                total_row[col] = f"₹{nums.sum():,.2f}"
                 has_any_metric = True
                 continue
 
@@ -13232,7 +12966,7 @@ def _compute_grand_total_row(df_in):
 
 def render_centered_html_table(
     df_in,
-    height=640,
+    height=500,
     num_cols=None,
     bold_cols=None,
     pill_cols=None,
@@ -13253,12 +12987,8 @@ def render_centered_html_table(
         st.info("No records match the selected filters.")
         return
 
-    df_body, inline_gt_dict = _extract_inline_grand_total_row(df_in)
-    if inline_gt_dict is not None:
-        grand_total_dict = inline_gt_dict
-    else:
-        grand_total_dict = _compute_grand_total_row(df_body) if show_grand_total else None
-    df_view = df_body.head(max_rows).reset_index(drop=True)
+    grand_total_dict = _compute_grand_total_row(df_in) if show_grand_total else None
+    df_view = df_in.head(max_rows).reset_index(drop=True)
     num_set = set(num_cols or []) | {
         'Total Trips', 'Total_Trips', 'Trips', 'Count', 'Total Bills', 'Days Pending',
         'Prev 7D Trips', 'Curr 7D Trips', 'Overall Trips', 'ROs', 'Routes', 'Vendors',
@@ -13463,7 +13193,7 @@ def render_centered_html_table(
             f'<td>{html_module.escape(str(grand_total_dict.get(col, "")))}</td>'
             for col in cols_list
         )
-        tfoot_html = f'<tr class="gt-row">{ft_cells}</tr>'
+        tfoot_html = f'<tfoot><tr class="gt-row">{ft_cells}</tr></tfoot>'
 
     scroll_thumb = '#94a3b8' if THEME_IS_LIGHT else '#475569'
     scroll_track = '#f1f5f9' if THEME_IS_LIGHT else selected_theme['navy900']
@@ -13472,51 +13202,11 @@ def render_centered_html_table(
     bar_bg = '#f8fafc' if THEME_IS_LIGHT else selected_theme['card2']
     inp_bg = '#ffffff' if THEME_IS_LIGHT else selected_theme['navy900']
 
-    safe_csv_name = re.sub(r'[^A-Za-z0-9_.-]+', '_', str(csv_filename or 'trackon_table.csv'))
-    # Enforce big, spacious full-screen table height (min 740px when data has enough rows)
-    eff_max_h = max(int(height or 740), 740)
-    extra_rows_h = 52 if grand_total_dict else 0
-    actual_h = min(eff_max_h, max(260, len(df_view) * 46 + 72 + extra_rows_h))
-
-    # Add Formatted Excel (.xlsx) & Live Edit/Bulk bar right above every HTML table
-    _h_seq = int(st.session_state.get("_html_tbl_seq", 0)) + 1
-    st.session_state["_html_tbl_seq"] = _h_seq
-    _h_key = f"htbl_{_h_seq}_{len(df_in)}_{len(cols_list)}"
-    _hb1, _hb2, _hb3 = st.columns([6.2, 1.4, 1.4])
-    with _hb2:
-        if hasattr(st, "popover"):
-            with st.popover("📥 Excel (.xlsx)", use_container_width=True):
-                if st.button("⚡ Generate Formatted .xlsx", key=f"_hgen_{_h_key}", use_container_width=True):
-                    st.session_state[f"_hxl_{_h_key}"] = _build_quick_styled_xlsx_bytes(df_in, "Trackon_Report")
-                if st.session_state.get(f"_hxl_{_h_key}"):
-                    st.download_button(
-                        "⬇️ Download .xlsx",
-                        data=st.session_state[f"_hxl_{_h_key}"],
-                        file_name=(safe_csv_name[:-4] if safe_csv_name.lower().endswith(".csv") else safe_csv_name) + ".xlsx",
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        key=f"_hdl_{_h_key}",
-                        use_container_width=True,
-                        type="primary"
-                    )
-    with _hb3:
-        if hasattr(st, "popover"):
-            with st.popover("✏️ Edit / Bulk", use_container_width=True):
-                _ed_key = f"_hed_df_{_h_key}"
-                _cur_ed = st.session_state.get(_ed_key, df_in)
-                _ec = st.selectbox("Column", list(_cur_ed.columns), key=f"_hbc_{_h_key}")
-                _ef = st.text_input("Find (blank = ALL)", key=f"_hbf_{_h_key}")
-                _er = st.text_input("Replace With", key=f"_hbr_{_h_key}")
-                if st.button("✅ Apply & Export .xlsx", key=f"_hba_{_h_key}", type="primary", use_container_width=True):
-                    _m_df = _cur_ed.copy()
-                    if _ef.strip() == "":
-                        _m_df[_ec] = _er
-                    else:
-                        _m_df.loc[_m_df[_ec].astype(str).str.strip().str.casefold() == _ef.strip().casefold(), _ec] = _er
-                    st.session_state[_ed_key] = _m_df
-                    st.session_state[f"_hxl_{_h_key}"] = _build_quick_styled_xlsx_bytes(_m_df, "Edited_Report")
-                    st.success("Applied! Click Download .xlsx in Excel button.")
+    extra_rows_h = 44 if grand_total_dict else 0
+    actual_h = min(int(height), max(165, len(df_view) * 38 + 60 + extra_rows_h))
     total_all_rows = len(df_in)
     shown_cnt = len(df_view)
+    safe_csv_name = re.sub(r'[^A-Za-z0-9_.-]+', '_', str(csv_filename or 'trackon_table.csv'))
 
     js_script = r"""
 (function(){
@@ -13573,7 +13263,7 @@ def render_centered_html_table(
     });
   }
 
-  const gtRow = tbl.querySelector("thead tr.gt-row");
+  const gtRow = tbl.querySelector("tfoot tr.gt-row");
   const origGt = gtRow ? Array.from(gtRow.children).map(td => td.textContent) : [];
   const headersTxt = Array.from(tbl.querySelectorAll("thead th")).map(h => h.textContent.replace(/[⇅▲▼]/g,"").trim());
   const denomIdx = headersTxt.findIndex(h => ["Total Trips","Total_Trips","Total Bills","Trips","Overall Trips"].includes(h));
@@ -13637,13 +13327,13 @@ def render_centered_html_table(
   function getVisibleMatrix(){
     const matrix = [];
     matrix.push(headersTxt);
-    if(gtRow){
-      matrix.push(Array.from(gtRow.children).map(td => td.textContent.replace(/\s+/g," ").trim()));
-    }
     tbody.querySelectorAll("tr").forEach(tr => {
       if(tr.style.display === "none") return;
       matrix.push(Array.from(tr.children).map(td => td.textContent.replace(/\s+/g," ").trim()));
     });
+    if(gtRow){
+      matrix.push(Array.from(gtRow.children).map(td => td.textContent.replace(/\s+/g," ").trim()));
+    }
     return matrix;
   }
 
@@ -13674,18 +13364,6 @@ def render_centered_html_table(
     });
   }
 
-  function syncGtTop(){
-    const hdrTr = tbl.querySelector("thead tr:first-child");
-    if(hdrTr && gtRow){
-      const h = Math.ceil(hdrTr.getBoundingClientRect().height);
-      gtRow.querySelectorAll("td").forEach(td => { td.style.top = h + "px"; });
-    }
-  }
-  syncGtTop();
-  window.addEventListener("resize", syncGtTop);
-  const _cmpBtn = document.getElementById("tblCompactBtn");
-  if(_cmpBtn){ _cmpBtn.addEventListener("click", () => setTimeout(syncGtTop, 40)); }
-
   if(csvBtn){
     csvBtn.addEventListener("click", () => {
       const csv = getVisibleMatrix().map(row =>
@@ -13705,51 +13383,39 @@ def render_centered_html_table(
 })();
 """.replace("__TOTAL_ALL__", str(total_all_rows)).replace("__CSV_NAME__", json.dumps(safe_csv_name))
 
-    _ncols = len(cols_list)
-    if _ncols <= 8:
-        _tbl_fs, _th_fs, _th_pad, _td_pad, _th_ws, _td_ws = "12.6px", "12px", "10px 10px", "8px 10px", "nowrap", "nowrap"
-        _td_maxw = "240px"
-    elif _ncols <= 12:
-        _tbl_fs, _th_fs, _th_pad, _td_pad, _th_ws, _td_ws = "11.6px", "11.2px", "8px 6px", "6px 6px", "normal", "normal"
-        _td_maxw = "175px"
-    else:
-        _tbl_fs, _th_fs, _th_pad, _td_pad, _th_ws, _td_ws = "10.8px", "10.4px", "6px 5px", "5px 5px", "normal", "normal"
-        _td_maxw = "140px"
-
     doc = (
         f'<!doctype html><html><head><meta charset="utf-8"><style>'
         f'* {{ box-sizing:border-box; }}'
-        f'html, body {{ margin:0; padding:0; width:100%; max-width:100%; overflow-x:hidden; background:transparent; font-family:Inter,system-ui,-apple-system,Segoe UI,Arial,sans-serif; }}'
-        f'.tbl-shell {{ width:100%; max-width:100%; border:1px solid rgba(148,163,184,0.28); border-radius:16px; overflow:hidden; background:{pal["row_even"]}; box-shadow:0 14px 36px rgba(15,23,42,0.08); }}'
-        f'.tbl-bar {{ display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 16px; background:{bar_bg}; border-bottom:1px solid rgba(148,163,184,0.22); }}'
-        f'.tbl-search {{ flex:1; max-width:440px; padding:8px 14px; border:1px solid rgba(148,163,184,0.35); border-radius:999px; font-size:13px; background:{inp_bg}; color:{pal["text"]}; outline:none; transition:all .15s; }}'
-        f'.tbl-search:focus {{ border-color:#2563eb; box-shadow:0 0 0 3px rgba(37,99,235,0.14); }}'
-        f'.tbl-meta {{ display:flex; align-items:center; gap:8px; font-size:12.5px; font-weight:700; color:{selected_theme["muted"]}; }}'
-        f'.tbl-btn {{ padding:6px 14px; border:1px solid rgba(148,163,184,0.32); border-radius:999px; background:{inp_bg}; color:{pal["text"]}; font-size:12px; font-weight:700; cursor:pointer; transition:all .15s; }}'
-        f'.tbl-btn:hover {{ border-color:#2563eb; color:#2563eb; background:rgba(37,99,235,0.06); }}'
+        f'html, body {{ margin:0; padding:0; background:transparent; font-family:Inter,system-ui,-apple-system,Segoe UI,Arial,sans-serif; }}'
+        f'.tbl-shell {{ border:1px solid {pal["border"]}; border-radius:12px; overflow:hidden; background:{pal["row_even"]}; }}'
+        f'.tbl-bar {{ display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 10px; background:{bar_bg}; border-bottom:1px solid {pal["border"]}; }}'
+        f'.tbl-search {{ flex:1; max-width:340px; padding:5px 10px; border:1px solid {pal["border"]}; border-radius:8px; font-size:12px; background:{inp_bg}; color:{pal["text"]}; outline:none; }}'
+        f'.tbl-search:focus {{ border-color:{selected_theme["blue"]}; }}'
+        f'.tbl-meta {{ display:flex; align-items:center; gap:6px; font-size:11.5px; font-weight:650; color:{selected_theme["muted"]}; }}'
+        f'.tbl-btn {{ padding:4px 9px; border:1px solid {pal["border"]}; border-radius:7px; background:{inp_bg}; color:{pal["text"]}; font-size:11.5px; font-weight:700; cursor:pointer; }}'
+        f'.tbl-btn:hover {{ border-color:{selected_theme["blue"]}; color:{selected_theme["blue"]}; }}'
         f'.tbl-wrap {{ width:100%; height:{actual_h}px; overflow:auto; background:{pal["row_even"]}; scrollbar-color:{scroll_thumb} {scroll_track}; scrollbar-width:thin; }}'
         f'.tbl-wrap::-webkit-scrollbar {{ width:10px; height:10px; }}'
-        f'.tbl-wrap::-webkit-scrollbar-track {{ background:{scroll_track}; }}'
-        f'.tbl-wrap::-webkit-scrollbar-thumb {{ background:{scroll_thumb}; border-radius:999px; border:2px solid {scroll_track}; }}'
-        f'table {{ width:100%; table-layout:auto; border-collapse:separate; border-spacing:0; font-size:{_tbl_fs}; color:{pal["text"]}; }}'
-        f'thead th {{ position:sticky; top:0; z-index:4; background:linear-gradient(180deg, #1e293b 0%, #0f172a 100%); color:#f8fafc; font-weight:750; font-size:{_th_fs}; line-height:1.2; letter-spacing:0.02em; text-align:center !important; vertical-align:middle !important; padding:{_th_pad}; border-bottom:2.5px solid #38bdf8; border-right:1px solid rgba(255,255,255,0.08); white-space:{_th_ws}; word-break:break-word; cursor:pointer; user-select:none; }}'
-        f'thead th:hover {{ background:linear-gradient(180deg, #334155 0%, #1e293b 100%); }}'
-        f'.sort-ico {{ opacity:.55; font-size:9.5px; margin-left:3px; color:#7dd3fc; }}'
-        f'thead th.sorted-asc .sort-ico, thead th.sorted-desc .sort-ico {{ opacity:1; color:#fde047; }}'
-        f'tbody td {{ text-align:center !important; vertical-align:middle !important; padding:{_td_pad}; line-height:1.25; border-bottom:1px solid rgba(148,163,184,0.18); border-right:1px solid rgba(148,163,184,0.10); white-space:{_td_ws}; max-width:{_td_maxw}; word-break:break-word; transition:background .12s; }}'
-        f'tbody tr:hover td {{ background:rgba(37,99,235,0.06) !important; }}'
-        f'thead th:first-child, tbody td:first-child, thead tr.gt-row td:first-child {{ position:sticky; left:0; z-index:5; border-right:1.5px solid rgba(148,163,184,0.28); }}'
-        f'thead th:first-child {{ z-index:7; background:#0f172a; }}'
-        f'thead tr.gt-row td:first-child {{ z-index:8; }}'
+        f'.tbl-wrap::-webkit-scrollbar-track {{ background:{scroll_track}; border-radius:8px; }}'
+        f'.tbl-wrap::-webkit-scrollbar-thumb {{ background:{scroll_thumb}; border-radius:8px; border:2px solid {scroll_track}; }}'
+        f'table {{ width:100%; min-width:max-content; border-collapse:separate; border-spacing:0; font-size:12.8px; color:{pal["text"]}; }}'
+        f'thead th {{ position:sticky; top:0; z-index:4; background:{pal["header_bg"]}; color:{pal["header_text"]}; font-weight:800; text-align:center !important; vertical-align:middle !important; padding:10px 12px; border-bottom:2px solid {pal["border"]}; border-right:1px solid {pal["border"]}; white-space:nowrap; cursor:pointer; user-select:none; }}'
+        f'thead th:hover {{ filter:brightness(0.95); }}'
+        f'.sort-ico {{ opacity:.45; font-size:10px; margin-left:3px; }}'
+        f'thead th.sorted-asc .sort-ico, thead th.sorted-desc .sort-ico {{ opacity:1; color:{selected_theme["blue"]}; }}'
+        f'tbody td {{ text-align:center !important; vertical-align:middle !important; padding:8px 12px; border-bottom:1px solid {pal["border"]}; border-right:1px solid {pal["border"]}; white-space:nowrap; }}'
+        f'thead th:first-child, tbody td:first-child, tfoot tr.gt-row td:first-child {{ position:sticky; left:0; z-index:5; border-right:2px solid {pal["border"]}; }}'
+        f'thead th:first-child {{ z-index:7; background:{pal["header_bg"]}; }}'
+        f'tfoot tr.gt-row td:first-child {{ z-index:7; }}'
         f'tbody tr:nth-child(odd) td:first-child {{ background:{pal["row_even"]}; }}'
         f'tbody tr:nth-child(even) td:first-child {{ background:{pal["row_odd"]}; }}'
         f'table.tbl-compact thead th {{ padding:4px 8px !important; font-size:11.3px !important; }}'
         f'table.tbl-compact tbody td {{ padding:3px 8px !important; font-size:11.3px !important; line-height:1.2 !important; }}'
-        f'table.tbl-compact thead tr.gt-row td {{ top:26px !important; padding:5px 8px !important; font-size:11.3px !important; }}'
+        f'table.tbl-compact tfoot tr.gt-row td {{ padding:5px 8px !important; font-size:11.3px !important; }}'
         f'td.c-remark {{ text-align:left !important; white-space:normal !important; min-width:240px; max-width:360px; line-height:1.3; font-size:12px; }}'
         f'a.cell-drill {{ display:block; color:inherit; text-decoration:underline dotted; text-underline-offset:2px; font-weight:800; cursor:pointer; }}'
         f'a.cell-drill:hover {{ text-decoration:underline solid; filter:brightness(0.85); }}'
-        f'thead th:last-child, tbody td:last-child, thead tr.gt-row td:last-child {{ border-right:none; }}'
+        f'thead th:last-child, tbody td:last-child, tfoot td:last-child {{ border-right:none; }}'
         f'tbody tr:nth-child(odd) {{ background:{pal["row_even"]}; }}'
         f'tbody tr:nth-child(even) {{ background:{pal["row_odd"]}; }}'
         f'tbody tr:hover td {{ filter:brightness(0.96); }}'
@@ -13758,7 +13424,7 @@ def render_centered_html_table(
         f'tbody tr.sub-row td:first-child {{ background:{"#d6e6ff" if THEME_IS_LIGHT else "#1b3b61"} !important; color:{"#1e3a8a" if THEME_IS_LIGHT else "#93c5fd"} !important; font-weight:900 !important; }}'
         f'tbody tr.gt-inline-row td {{ background:{gt_bg}; color:{gt_fg}; font-weight:900 !important; border-top:2px solid {selected_theme["blue"]}; border-bottom:2px solid {selected_theme["blue"]}; }}'
         f'tbody tr.gt-inline-row td:first-child {{ background:{gt_bg} !important; }}'
-        f'thead tr.gt-row td {{ position:sticky; top:38px; z-index:6; background:{gt_bg} !important; color:{gt_fg} !important; font-weight:900 !important; font-size:{_tbl_fs}; text-align:center !important; vertical-align:middle !important; padding:{_td_pad}; border-bottom:2.5px solid {selected_theme["blue"]}; border-right:1px solid {pal["border"]}; white-space:{_td_ws}; }}'
+        f'tfoot tr.gt-row td {{ position:sticky; bottom:0; z-index:4; background:{gt_bg} !important; color:{gt_fg} !important; font-weight:900 !important; text-align:center !important; vertical-align:middle !important; padding:10px 12px; border-top:2.5px solid {selected_theme["blue"]}; border-right:1px solid {pal["border"]}; white-space:nowrap; }}'
         f'</style></head><body>'
         f'<div class="tbl-shell">'
         f'<div class="tbl-bar">'
@@ -13766,9 +13432,9 @@ def render_centered_html_table(
         f'<div class="tbl-meta"><span id="tblCount">Showing {shown_cnt:,} of {total_all_rows:,}</span>'
         f'<button class="tbl-btn" id="tblCompactBtn" title="Toggle Compact / Normal row height">⊟ Compact</button>'
         f'<button class="tbl-btn" id="tblCopyBtn" title="Copy visible table for Excel">📋 Copy</button>'
+        f'<button class="tbl-btn" id="tblCsvBtn" title="Download visible filtered rows">📥 CSV</button></div>'
         f'</div>'
-        f'</div>'
-        f'<div class="tbl-wrap"><table id="dynTable"><thead><tr>{headers}</tr>{tfoot_html}</thead><tbody>{"".join(rows_html)}</tbody></table></div>'
+        f'<div class="tbl-wrap"><table id="dynTable"><thead><tr>{headers}</tr></thead><tbody>{"".join(rows_html)}</tbody>{tfoot_html}</table></div>'
         f'</div>'
         f'<script>{js_script}</script>'
         f'</body></html>'
