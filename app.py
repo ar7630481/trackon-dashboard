@@ -5319,7 +5319,7 @@ def process_all_data():
         status_text.text("⚙️ Saving Instant Fast-Cache...")
         mon_sig = ("mon_sheets_v5", file_version(FILE_MAP["FINAL_OUTPUT"]))
         _save_disk_pkl_cache(os.path.join(DATA_DIR, ".monitoring_sheets_fast_cache.pkl"), mon_sig, data_for_export)
-       save_sheets_to_parquet(data_for_export, DATA_DIR)
+        save_sheets_to_parquet(data_for_export, DATA_DIR)
 
         # Clear stale caches
         st.session_state.pop('_dashboard_cache', None)
@@ -6507,9 +6507,6 @@ def load_dashboard_data(page):
         ]:
             if _df_k in data and isinstance(data[_df_k], pd.DataFrame) and not data[_df_k].empty:
                 data[_df_k] = apply_custom_branch_ro_overrides_live(data[_df_k], _b_c, _r_c, 'Zone')
-        page_cache[page_cache_key] = data
-        while len(page_cache) > 10:
-            page_cache.pop(next(iter(page_cache)))
         return data
     except Exception as exc:
         logging.exception("Cannot read dashboard workbook")
