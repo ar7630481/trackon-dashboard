@@ -2626,32 +2626,49 @@ def read_payment_sheet_cached(path, signature, sheet_name):
 
 
 def _parse_mixed_date_series(series):
-    """Parse mixed DD-MM-YYYY, ISO YYYY-MM-DD, datetime, and Excel serial dates with zero false NaTs."""
+    """Parse mixed DD-MM-YYYY, ISO YYYY-MM-DD, datetime, and Excel serial dates with zero false NaTs or OutOfBounds crashes."""
     if series is None or len(series) == 0:
         return pd.Series(dtype='datetime64[ns]')
+
+    def _safe_ns(dt_s):
+        """Null out impossible years (<1900 or >2200) and safely cast to datetime64[ns] (pandas 2.x & 3.x safe)."""
+        if dt_s is None or len(dt_s) == 0:
+            return pd.Series(dtype='datetime64[ns]')
+        try:
+            yrs = dt_s.dt.year
+            bad = yrs.notna() & ((yrs < 1900) | (yrs > 2200))
+            if bad.any():
+                dt_s = dt_s.mask(bad, pd.NaT)
+            return dt_s.astype('datetime64[ns]')
+        except Exception:
+            return pd.to_datetime(dt_s.astype(str), errors='coerce').astype('datetime64[ns]')
+
     s = series.copy()
     if pd.api.types.is_datetime64_any_dtype(s):
-        return s
+        return _safe_ns(s)
     txt = s.fillna('').astype(str).str.strip()
     iso_mask = txt.str.match(r'^\d{4}-\d{2}-\d{2}')
     out = pd.Series(pd.NaT, index=s.index, dtype='datetime64[ns]')
     if iso_mask.any():
         try:
-            out.loc[iso_mask] = pd.to_datetime(txt.loc[iso_mask], format='mixed', yearfirst=True, errors='coerce')
+            parsed_iso = pd.to_datetime(txt.loc[iso_mask], format='mixed', yearfirst=True, errors='coerce')
         except TypeError:
-            out.loc[iso_mask] = pd.to_datetime(txt.loc[iso_mask], yearfirst=True, errors='coerce')
+            parsed_iso = pd.to_datetime(txt.loc[iso_mask], yearfirst=True, errors='coerce')
+        out.loc[iso_mask] = _safe_ns(parsed_iso)
     rem = ~iso_mask & txt.ne('') & ~txt.str.lower().isin(['nan', 'none', 'nat'])
     if rem.any():
         try:
-            out.loc[rem] = pd.to_datetime(txt.loc[rem], dayfirst=True, format='mixed', errors='coerce')
+            parsed_rem = pd.to_datetime(txt.loc[rem], dayfirst=True, format='mixed', errors='coerce')
         except TypeError:
-            out.loc[rem] = pd.to_datetime(txt.loc[rem], dayfirst=True, errors='coerce')
+            parsed_rem = pd.to_datetime(txt.loc[rem], dayfirst=True, errors='coerce')
+        out.loc[rem] = _safe_ns(parsed_rem)
     still_nat = out.isna() & rem
     if still_nat.any():
         num = pd.to_numeric(txt.loc[still_nat], errors='coerce')
         valid_num = num.between(20000, 80000)
         if valid_num.any():
-            out.loc[num[valid_num].index] = pd.to_datetime(num[valid_num], unit='D', origin='1899-12-30')
+            parsed_num = pd.to_datetime(num[valid_num], unit='D', origin='1899-12-30', errors='coerce')
+            out.loc[num[valid_num].index] = _safe_ns(parsed_num)
     return out
 
 def resolve_invoice_month_from_period(sd_s, ed_s, inv_s, sub_s):
@@ -4250,7 +4267,7 @@ def render_summary_with_raw_drilldown(summary, raw, title, raw_kind, key, match_
     match_pairs = match_columns or [
         ('Origin RO', 'Origin RO'), ('RO Name', 'RO Name'), ('VendorRO', 'RO_Clean'),
         ('Route Path', 'Route Path'), ('Route (UP/DOWN)', 'Final_Route'), ('Final_Route', 'Final_Route'),
-        ('Route Pair', 'Final_Route'), ('Type', 'Final_Type'), ('Legwise', 'Legwise'),
+        ('Route Pair', 'Route_Pair'), ('Route', 'Final_Route'), ('Type', 'Final_Type'), ('Legwise', 'Legwise'),
         ('VendorName', 'VendorName'), ('Vendor(s)', 'VendorName'), ('Vendor Name', 'Vendor Name')
     ]
     for summary_col, raw_col in match_pairs:
@@ -5060,14 +5077,30 @@ def get_processed_data_cached(file_timestamps):
         lkp_route_col = get_col(df_lookup, ['route', 'routepath', 'routes'])
 
         # STRICT RULE: Bring ONLY Route from Data for Route lookup (RefNumber <-> MasterCDNo)
-        df_raw['RefNumber'] = df_raw.get(raw_key_col, pd.Series('', index=df_raw.index)).fillna('').astype(str).str.strip().str.upper()
+        # Strip Excel numeric '.0' suffix and drop blank lookup routes before deduplication so valid routes are never overwritten.
+        df_raw['RefNumber'] = (
+            df_raw.get(raw_key_col, pd.Series('', index=df_raw.index))
+            .fillna('').astype(str).str.strip().str.upper()
+            .str.replace(r'\.0$', '', regex=True)
+        )
+        raw_fallback_rt_col = get_col(df_raw, ['route', 'routepath', 'routes'])
+        _raw_fb_rt = (
+            df_raw[raw_fallback_rt_col].fillna('').astype(str).str.strip().str.upper()
+            if raw_fallback_rt_col else pd.Series('', index=df_raw.index)
+        )
         if lkp_key_col in df_lookup.columns and lkp_route_col:
-            _lkp_k = df_lookup[lkp_key_col].fillna('').astype(str).str.strip().str.upper()
+            _lkp_k = (
+                df_lookup[lkp_key_col].fillna('').astype(str).str.strip().str.upper()
+                .str.replace(r'\.0$', '', regex=True)
+            )
             _lkp_r = df_lookup[lkp_route_col].fillna('').astype(str).str.strip().str.upper()
-            _route_dict = pd.DataFrame({'_k': _lkp_k, '_r': _lkp_r}).drop_duplicates(subset=['_k']).set_index('_k')['_r'].to_dict()
-            df_raw['Final_Route'] = df_raw['RefNumber'].map(_route_dict).fillna('')
+            _lkp_df = pd.DataFrame({'_k': _lkp_k, '_r': _lkp_r})
+            _lkp_df = _lkp_df[_lkp_df['_k'].ne('') & _lkp_df['_r'].ne('') & ~_lkp_df['_r'].isin(['NAN', 'NONE', 'NA'])]
+            _route_dict = _lkp_df.drop_duplicates(subset=['_k'], keep='first').set_index('_k')['_r'].to_dict()
+            _mapped_rt = df_raw['RefNumber'].map(_route_dict).fillna('')
+            df_raw['Final_Route'] = _mapped_rt.where(_mapped_rt.ne(''), _raw_fb_rt)
         else:
-            df_raw['Final_Route'] = ''
+            df_raw['Final_Route'] = _raw_fb_rt
 
         # Keep Type strictly from ALL RO CPK AND UTIL FILE (MCD-National LH, MCD-Zonal LH, MCD-Regional LH, MCD-Feeder, CO-LOADER, OFD, PickUp)
         raw_type_col = get_col(df_raw, ['type']) or 'Type'
@@ -5091,12 +5124,13 @@ def get_processed_data_cached(file_timestamps):
         df_raw['RO_Clean'] = df_raw.get(_v_ro_col, pd.Series('UNKNOWN', index=df_raw.index)).fillna('UNKNOWN').astype(str).str.strip().str.upper()
 
         def _extract_route_fields(route_s, vbrn_s):
-            r = str(route_s or '').strip().upper()
+            r = re.sub(r'\s+', ' ', str(route_s or '').strip().upper())
             if r and r not in ('NAN', 'NONE', 'NA', 'MANUAL'):
-                pts = [p.strip() for p in r.replace(' TO ', '-').split('-') if p.strip()]
+                pts = [p.strip() for p in re.split(r'\s*(?:-|→|->|\bTO\b)\s*', r) if p.strip()]
                 if len(pts) >= 2:
                     o, d = pts[0], pts[-1]
-                    return r, o, d, f"{min(o, d)}-{max(o, d)}", f"{o} → {d}"
+                    clean_r = "-".join(pts)
+                    return clean_r, o, d, f"{min(o, d)}-{max(o, d)}", f"{o} → {d}"
                 return r, r, r, r, r
             b_clean = str(vbrn_s or '').strip().upper()
             b_code = b_clean.split(' - ')[0].strip() if ' - ' in b_clean else b_clean
@@ -10139,14 +10173,36 @@ def apply_live_cpk_overrides(df_raw_in, df_daily_in=None, overrides=None):
         else:
             df_r['ContractCost_Raw'] = pd.to_numeric(df_r['ContractCost_Raw'], errors='coerce').fillna(0.0)
         df_r['ContractType'] = df_r.get('ContractType', pd.Series('', index=df_r.index)).fillna('').astype(str).str.strip()
-        if 'Origin' not in df_r.columns or 'Dest' not in df_r.columns:
-            _od = df_r.get('Final_Route', pd.Series('', index=df_r.index)).apply(extract_orig_dest)
-            df_r['Origin'] = [x[0] for x in _od]
-            df_r['Dest'] = [x[1] for x in _od]
-        if 'Route_Pair' not in df_r.columns:
-            df_r['Route_Pair'] = [f"{min(o, d)}-{max(o, d)}" for o, d in zip(df_r['Origin'], df_r['Dest'])]
-        if 'Direction' not in df_r.columns:
-            df_r['Direction'] = df_r['Origin'].astype(str) + " → " + df_r['Dest'].astype(str)
+        if 'Final_Route' in df_r.columns:
+            def _norm_rt_live(val):
+                s_v = re.sub(r'\s+', ' ', str(val or '').strip().upper())
+                if not s_v or '(LOCAL)' in s_v or s_v == 'LOCAL OPERATIONS':
+                    return s_v
+                pts = [p.strip() for p in re.split(r'\s*(?:-|→|->|\bTO\b)\s*', s_v) if p.strip()]
+                return "-".join(pts) if len(pts) >= 2 else s_v
+            _fr_u = df_r['Final_Route'].fillna('').astype(str)
+            df_r['Final_Route'] = _fr_u.map({v: _norm_rt_live(v) for v in _fr_u.unique()})
+            _od_map = {}
+            for v in df_r['Final_Route'].unique():
+                if not v or '(LOCAL)' in v or v == 'LOCAL OPERATIONS':
+                    b_c = v.replace(' (LOCAL)', '').strip() if v else 'LOCAL'
+                    _od_map[v] = (b_c or 'LOCAL', b_c or 'LOCAL', v or 'Local Operations', v or 'Local Operations')
+                else:
+                    o_v, d_v = extract_orig_dest(v)
+                    _od_map[v] = (o_v, d_v, f"{min(o_v, d_v)}-{max(o_v, d_v)}", f"{o_v} → {d_v}")
+            _mapped_od = df_r['Final_Route'].map(_od_map)
+            df_r['Origin'] = [x[0] for x in _mapped_od]
+            df_r['Dest'] = [x[1] for x in _mapped_od]
+            df_r['Route_Pair'] = [x[2] for x in _mapped_od]
+            df_r['Direction'] = [x[3] for x in _mapped_od]
+        else:
+            if 'Origin' not in df_r.columns or 'Dest' not in df_r.columns:
+                df_r['Origin'] = 'LOCAL'
+                df_r['Dest'] = 'LOCAL'
+            if 'Route_Pair' not in df_r.columns:
+                df_r['Route_Pair'] = [f"{min(o, d)}-{max(o, d)}" for o, d in zip(df_r['Origin'], df_r['Dest'])]
+            if 'Direction' not in df_r.columns:
+                df_r['Direction'] = df_r['Origin'].astype(str) + " → " + df_r['Dest'].astype(str)
         if 'Origin_RO' not in df_r.columns:
             df_r['Origin_RO'] = df_r.get('RO_Clean', pd.Series('UNKNOWN', index=df_r.index))
         if 'Dest_RO' not in df_r.columns:
@@ -11483,7 +11539,7 @@ def render_network_utilization_v2(data):
 
     def _reset_nu2():
         st.session_state[sd_k] = min_d; st.session_state[ed_k] = max_d
-        for fk in ("nu2_zone", "nu2_oro", "nu2_dro", "nu2_orig", "nu2_dest", "nu2_pair", "nu2_cap", "nu2_cat", "nu2_ven", "nu2_use", "nu2_underutil"):
+        for fk in ("nu2_zone", "nu2_oro", "nu2_dro", "nu2_orig", "nu2_dest", "nu2_pair", "nu2_route", "nu2_cap", "nu2_cat", "nu2_ven", "nu2_use", "nu2_underutil"):
             st.session_state[fk] = "ALL"
         st.session_state["nu2_search"] = ""
 
@@ -11536,9 +11592,12 @@ def render_network_utilization_v2(data):
         sel_dest = _sel(r2_5, "Dest Branch:", df_rf['Dest'], "nu2_dest")
         if sel_dest != "ALL": df_rf = df_rf[df_rf['Dest'].eq(sel_dest)]
 
-        r3_1, r3_2, r3_3, r3_4, r3_5, r3_6, r3_7 = st.columns([1.05, 0.85, 0.75, 1.1, 0.75, 1.25, 1.05])
+        r3_1, r3_1b, r3_2, r3_3, r3_4, r3_5, r3_6, r3_7 = st.columns([1.0, 1.05, 0.85, 0.7, 1.05, 0.75, 1.15, 1.0])
         sel_pair = _sel(r3_1, "Route Pair:", df_rf['Route_Pair'], "nu2_pair")
         if sel_pair != "ALL": df_rf = df_rf[df_rf['Route_Pair'].eq(sel_pair)]
+
+        sel_route = _sel(r3_1b, "Route (UP/DOWN):", df_rf['Final_Route'], "nu2_route")
+        if sel_route != "ALL": df_rf = df_rf[df_rf['Final_Route'].eq(sel_route)]
 
         sel_cat = _sel(r3_2, "Vehicle Category:", df_rf['Final_Type'], "nu2_cat")
         if sel_cat != "ALL":
@@ -11584,15 +11643,15 @@ def render_network_utilization_v2(data):
                 m_qd = df_df.astype(str).apply(lambda c: c.str.contains(q_txt, case=False, regex=False, na=False)).any(axis=1)
                 df_df = df_df[m_qd]
 
-    # Sync df_df (Daily All-Work) with df_rf whenever any trip-level filter (Dest RO, Origin/Dest Branch, Route Pair, Usage Type) is active
-    if not df_df.empty and any(x != "ALL" for x in (sel_dro, sel_orig, sel_dest, sel_pair, sel_use)):
+    # Sync df_df (Daily All-Work) with df_rf whenever any trip-level filter (Dest RO, Origin/Dest Branch, Route Pair, Route, Usage Type) is active
+    if not df_df.empty and any(x != "ALL" for x in (sel_dro, sel_orig, sel_dest, sel_pair, sel_route, sel_use)):
         _kept_v_sync = set(df_rf['Vehicle No'].dropna().astype(str).unique())
         df_df = df_df[df_df['Vehicle No'].isin(_kept_v_sync)].copy()
 
     # Session-cached segment calculations keyed by active filter signature -> instant (<50ms) tab switching!
     _nu_flt_sig = (
         _nu_base_sig, str(start_d), str(end_d), sel_zone, sel_oro, sel_dro, sel_orig, sel_dest,
-        sel_pair, sel_cat, sel_cap, sel_ven, sel_use, sel_underutil, q_txt, util_cut, cpk_cut
+        sel_pair, sel_route, sel_cat, sel_cap, sel_ven, sel_use, sel_underutil, q_txt, util_cut, cpk_cut
     )
     _nu_seg_hit = st.session_state.get("_nu_segments_cache_v2")
     if isinstance(_nu_seg_hit, tuple) and _nu_seg_hit[0] == _nu_flt_sig:
