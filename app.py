@@ -6677,8 +6677,9 @@ with _tb_c1:
     """, unsafe_allow_html=True)
 with _tb_c2:
     _is_hidden_sb = st.session_state.get("trackon_hide_sidebar", False)
-    _sb_lbl = "☰ Show Left Pane" if _is_hidden_sb else "⛶ Full Screen (Hide Pane)"
-    if st.button(_sb_lbl, key="toggle_left_pane_btn", use_container_width=True, type="primary" if _is_hidden_sb else "secondary"):
+    st.markdown('<div class="floating-pane-anchor"></div>', unsafe_allow_html=True)
+    _sb_lbl = "☰  SHOW LEFT PANE" if _is_hidden_sb else "⛶  HIDE LEFT PANE (FULL SCREEN)"
+    if st.button(_sb_lbl, key="toggle_left_pane_btn", use_container_width=True, type="primary"):
         st.session_state["trackon_hide_sidebar"] = not _is_hidden_sb
         st.rerun()
 with _tb_c3:
@@ -6690,6 +6691,33 @@ with _tb_c3:
 
 _extra_ui_css = """
 <style>
+[data-testid="stVerticalBlock"]:has(> .element-container .floating-pane-anchor) {
+    position: fixed !important;
+    top: 10px !important;
+    left: 50% !important;
+    transform: translateX(-50%) !important;
+    z-index: 999999 !important;
+    width: auto !important;
+    min-width: 310px !important;
+    background: transparent !important;
+}
+[data-testid="stVerticalBlock"]:has(> .element-container .floating-pane-anchor) button {
+    background: linear-gradient(135deg, #0f294a 0%, #2563eb 100%) !important;
+    color: #ffffff !important;
+    font-size: 15px !important;
+    font-weight: 800 !important;
+    letter-spacing: 0.04em !important;
+    padding: 10px 26px !important;
+    min-height: 44px !important;
+    border-radius: 999px !important;
+    border: 2px solid #93c5fd !important;
+    box-shadow: 0 8px 26px rgba(37, 99, 235, 0.45) !important;
+    transition: transform .15s ease, box-shadow .15s ease !important;
+}
+[data-testid="stVerticalBlock"]:has(> .element-container .floating-pane-anchor) button:hover {
+    transform: scale(1.04) !important;
+    box-shadow: 0 12px 32px rgba(37, 99, 235, 0.65) !important;
+}
 [data-testid="stElementToolbar"] button[title*="CSV"],
 [data-testid="stElementToolbar"] button[aria-label*="CSV"],
 [data-testid="stElementToolbar"] button[title*="Download"] { display: none !important; }
@@ -13326,11 +13354,51 @@ def render_centered_html_table(
     bar_bg = '#f8fafc' if THEME_IS_LIGHT else selected_theme['card2']
     inp_bg = '#ffffff' if THEME_IS_LIGHT else selected_theme['navy900']
 
-    extra_rows_h = 44 if grand_total_dict else 0
-    actual_h = min(int(height), max(165, len(df_view) * 38 + 60 + extra_rows_h))
+    safe_csv_name = re.sub(r'[^A-Za-z0-9_.-]+', '_', str(csv_filename or 'trackon_table.csv'))
+    # Enforce big, spacious full-screen table height (min 740px when data has enough rows)
+    eff_max_h = max(int(height or 740), 740)
+    extra_rows_h = 52 if grand_total_dict else 0
+    actual_h = min(eff_max_h, max(260, len(df_view) * 46 + 72 + extra_rows_h))
+
+    # Add Formatted Excel (.xlsx) & Live Edit/Bulk bar right above every HTML table
+    _h_seq = int(st.session_state.get("_html_tbl_seq", 0)) + 1
+    st.session_state["_html_tbl_seq"] = _h_seq
+    _h_key = f"htbl_{_h_seq}_{len(df_in)}_{len(cols_list)}"
+    _hb1, _hb2, _hb3 = st.columns([6.2, 1.4, 1.4])
+    with _hb2:
+        if hasattr(st, "popover"):
+            with st.popover("📥 Excel (.xlsx)", use_container_width=True):
+                if st.button("⚡ Generate Formatted .xlsx", key=f"_hgen_{_h_key}", use_container_width=True):
+                    st.session_state[f"_hxl_{_h_key}"] = _build_quick_styled_xlsx_bytes(df_in, "Trackon_Report")
+                if st.session_state.get(f"_hxl_{_h_key}"):
+                    st.download_button(
+                        "⬇️ Download .xlsx",
+                        data=st.session_state[f"_hxl_{_h_key}"],
+                        file_name=(safe_csv_name[:-4] if safe_csv_name.lower().endswith(".csv") else safe_csv_name) + ".xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        key=f"_hdl_{_h_key}",
+                        use_container_width=True,
+                        type="primary"
+                    )
+    with _hb3:
+        if hasattr(st, "popover"):
+            with st.popover("✏️ Edit / Bulk", use_container_width=True):
+                _ed_key = f"_hed_df_{_h_key}"
+                _cur_ed = st.session_state.get(_ed_key, df_in)
+                _ec = st.selectbox("Column", list(_cur_ed.columns), key=f"_hbc_{_h_key}")
+                _ef = st.text_input("Find (blank = ALL)", key=f"_hbf_{_h_key}")
+                _er = st.text_input("Replace With", key=f"_hbr_{_h_key}")
+                if st.button("✅ Apply & Export .xlsx", key=f"_hba_{_h_key}", type="primary", use_container_width=True):
+                    _m_df = _cur_ed.copy()
+                    if _ef.strip() == "":
+                        _m_df[_ec] = _er
+                    else:
+                        _m_df.loc[_m_df[_ec].astype(str).str.strip().str.casefold() == _ef.strip().casefold(), _ec] = _er
+                    st.session_state[_ed_key] = _m_df
+                    st.session_state[f"_hxl_{_h_key}"] = _build_quick_styled_xlsx_bytes(_m_df, "Edited_Report")
+                    st.success("Applied! Click Download .xlsx in Excel button.")
     total_all_rows = len(df_in)
     shown_cnt = len(df_view)
-    safe_csv_name = re.sub(r'[^A-Za-z0-9_.-]+', '_', str(csv_filename or 'trackon_table.csv'))
 
     js_script = r"""
 (function(){
@@ -13511,25 +13579,25 @@ def render_centered_html_table(
         f'<!doctype html><html><head><meta charset="utf-8"><style>'
         f'* {{ box-sizing:border-box; }}'
         f'html, body {{ margin:0; padding:0; background:transparent; font-family:Inter,system-ui,-apple-system,Segoe UI,Arial,sans-serif; }}'
-        f'.tbl-shell {{ border:1px solid {pal["border"]}; border-radius:12px; overflow:hidden; background:{pal["row_even"]}; }}'
-        f'.tbl-bar {{ display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 10px; background:{bar_bg}; border-bottom:1px solid {pal["border"]}; }}'
-        f'.tbl-search {{ flex:1; max-width:340px; padding:5px 10px; border:1px solid {pal["border"]}; border-radius:8px; font-size:12px; background:{inp_bg}; color:{pal["text"]}; outline:none; }}'
-        f'.tbl-search:focus {{ border-color:{selected_theme["blue"]}; }}'
-        f'.tbl-meta {{ display:flex; align-items:center; gap:6px; font-size:11.5px; font-weight:650; color:{selected_theme["muted"]}; }}'
-        f'.tbl-btn {{ padding:4px 9px; border:1px solid {pal["border"]}; border-radius:7px; background:{inp_bg}; color:{pal["text"]}; font-size:11.5px; font-weight:700; cursor:pointer; }}'
-        f'.tbl-btn:hover {{ border-color:{selected_theme["blue"]}; color:{selected_theme["blue"]}; }}'
+        f'.tbl-shell {{ border:1.5px solid {pal["border"]}; border-radius:14px; overflow:hidden; background:{pal["row_even"]}; box-shadow:0 12px 32px rgba(15,23,42,0.10); }}'
+        f'.tbl-bar {{ display:flex; align-items:center; justify-content:space-between; gap:10px; padding:9px 14px; background:{bar_bg}; border-bottom:1.5px solid {pal["border"]}; }}'
+        f'.tbl-search {{ flex:1; max-width:420px; padding:7px 12px; border:1.5px solid {pal["border"]}; border-radius:9px; font-size:13px; background:{inp_bg}; color:{pal["text"]}; outline:none; }}'
+        f'.tbl-search:focus {{ border-color:{selected_theme["blue"]}; box-shadow:0 0 0 3px rgba(37,99,235,0.15); }}'
+        f'.tbl-meta {{ display:flex; align-items:center; gap:8px; font-size:12.5px; font-weight:700; color:{selected_theme["muted"]}; }}'
+        f'.tbl-btn {{ padding:6px 12px; border:1.5px solid {pal["border"]}; border-radius:8px; background:{inp_bg}; color:{pal["text"]}; font-size:12.5px; font-weight:750; cursor:pointer; }}'
+        f'.tbl-btn:hover {{ border-color:{selected_theme["blue"]}; color:{selected_theme["blue"]}; background:rgba(37,99,235,0.06); }}'
         f'.tbl-wrap {{ width:100%; height:{actual_h}px; overflow:auto; background:{pal["row_even"]}; scrollbar-color:{scroll_thumb} {scroll_track}; scrollbar-width:thin; }}'
-        f'.tbl-wrap::-webkit-scrollbar {{ width:10px; height:10px; }}'
+        f'.tbl-wrap::-webkit-scrollbar {{ width:12px; height:12px; }}'
         f'.tbl-wrap::-webkit-scrollbar-track {{ background:{scroll_track}; border-radius:8px; }}'
         f'.tbl-wrap::-webkit-scrollbar-thumb {{ background:{scroll_thumb}; border-radius:8px; border:2px solid {scroll_track}; }}'
-        f'table {{ width:100%; min-width:max-content; border-collapse:separate; border-spacing:0; font-size:12.8px; color:{pal["text"]}; }}'
-        f'thead th {{ position:sticky; top:0; z-index:4; background:{pal["header_bg"]}; color:{pal["header_text"]}; font-weight:800; text-align:center !important; vertical-align:middle !important; padding:10px 12px; border-bottom:2px solid {pal["border"]}; border-right:1px solid {pal["border"]}; white-space:nowrap; cursor:pointer; user-select:none; }}'
-        f'thead th:hover {{ filter:brightness(0.95); }}'
-        f'.sort-ico {{ opacity:.45; font-size:10px; margin-left:3px; }}'
-        f'thead th.sorted-asc .sort-ico, thead th.sorted-desc .sort-ico {{ opacity:1; color:{selected_theme["blue"]}; }}'
-        f'tbody td {{ text-align:center !important; vertical-align:middle !important; padding:8px 12px; border-bottom:1px solid {pal["border"]}; border-right:1px solid {pal["border"]}; white-space:nowrap; }}'
+        f'table {{ width:100%; min-width:max-content; border-collapse:separate; border-spacing:0; font-size:13.8px; color:{pal["text"]}; }}'
+        f'thead th {{ position:sticky; top:0; z-index:4; background:linear-gradient(135deg, #0f294a 0%, #1e40af 100%); color:#ffffff; font-weight:800; letter-spacing:0.02em; text-align:center !important; vertical-align:middle !important; padding:13px 15px; border-bottom:2.5px solid #60a5fa; border-right:1px solid rgba(255,255,255,0.15); white-space:nowrap; cursor:pointer; user-select:none; }}'
+        f'thead th:hover {{ filter:brightness(1.12); }}'
+        f'.sort-ico {{ opacity:.65; font-size:11px; margin-left:4px; color:#93c5fd; }}'
+        f'thead th.sorted-asc .sort-ico, thead th.sorted-desc .sort-ico {{ opacity:1; color:#fde047; }}'
+        f'tbody td {{ text-align:center !important; vertical-align:middle !important; padding:11px 15px; border-bottom:1px solid {pal["border"]}; border-right:1px solid {pal["border"]}; white-space:nowrap; }}'
         f'thead th:first-child, tbody td:first-child, tfoot tr.gt-row td:first-child {{ position:sticky; left:0; z-index:5; border-right:2px solid {pal["border"]}; }}'
-        f'thead th:first-child {{ z-index:7; background:{pal["header_bg"]}; }}'
+        f'thead th:first-child {{ z-index:7; background:#0f294a; }}'
         f'tfoot tr.gt-row td:first-child {{ z-index:7; }}'
         f'tbody tr:nth-child(odd) td:first-child {{ background:{pal["row_even"]}; }}'
         f'tbody tr:nth-child(even) td:first-child {{ background:{pal["row_odd"]}; }}'
@@ -13556,7 +13624,7 @@ def render_centered_html_table(
         f'<div class="tbl-meta"><span id="tblCount">Showing {shown_cnt:,} of {total_all_rows:,}</span>'
         f'<button class="tbl-btn" id="tblCompactBtn" title="Toggle Compact / Normal row height">⊟ Compact</button>'
         f'<button class="tbl-btn" id="tblCopyBtn" title="Copy visible table for Excel">📋 Copy</button>'
-        f'<button class="tbl-btn" id="tblCsvBtn" title="Download visible filtered rows">📥 CSV</button></div>'
+        f'</div>'
         f'</div>'
         f'<div class="tbl-wrap"><table id="dynTable"><thead><tr>{headers}</tr></thead><tbody>{"".join(rows_html)}</tbody>{tfoot_html}</table></div>'
         f'</div>'
