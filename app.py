@@ -4444,7 +4444,7 @@ def add_total_row_cpk_df(df):
     if 'Overall Util %' in df_c.columns: tot_dict['Overall Util %'] = tot_util
     if 'Route Pair' in df_c.columns: tot_dict['Route Pair'] = 'TOTAL'
     
-    df_out = pd.concat([df_c, pd.DataFrame([tot_dict])], ignore_index=True)
+    df_out = pd.concat([pd.DataFrame([tot_dict]), df_c], ignore_index=True)
     for col in ['Overall CPK', 'Total Trip Cost']:
         if col in df_out.columns:
             df_out[col] = df_out[col].apply(lambda x: f"₹{x:.2f}" if isinstance(x, (int, float)) else x)
@@ -6691,32 +6691,38 @@ with _tb_c3:
 
 _extra_ui_css = """
 <style>
+[data-testid="stToolbar"] { display: none !important; }
 [data-testid="stVerticalBlock"]:has(> .element-container .floating-pane-anchor) {
     position: fixed !important;
-    top: 10px !important;
+    bottom: 16px !important;
     left: 50% !important;
     transform: translateX(-50%) !important;
     z-index: 999999 !important;
     width: auto !important;
-    min-width: 310px !important;
+    min-width: 260px !important;
     background: transparent !important;
+    pointer-events: auto !important;
+}
+[data-testid="stVerticalBlock"]:has(> .element-container .floating-pane-anchor) button,
+[data-testid="stVerticalBlock"]:has(> .element-container .floating-pane-anchor) button * {
+    color: #ffffff !important;
 }
 [data-testid="stVerticalBlock"]:has(> .element-container .floating-pane-anchor) button {
-    background: linear-gradient(135deg, #0f294a 0%, #2563eb 100%) !important;
-    color: #ffffff !important;
-    font-size: 15px !important;
+    background: linear-gradient(135deg, #0f172a 0%, #1d4ed8 55%, #0284c7 100%) !important;
+    font-size: 14px !important;
     font-weight: 800 !important;
-    letter-spacing: 0.04em !important;
-    padding: 10px 26px !important;
+    letter-spacing: 0.05em !important;
+    padding: 10px 28px !important;
     min-height: 44px !important;
     border-radius: 999px !important;
-    border: 2px solid #93c5fd !important;
-    box-shadow: 0 8px 26px rgba(37, 99, 235, 0.45) !important;
-    transition: transform .15s ease, box-shadow .15s ease !important;
+    border: 1.5px solid rgba(147, 197, 253, 0.75) !important;
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.40), 0 0 0 3px rgba(37, 99, 235, 0.18) !important;
+    backdrop-filter: blur(8px) !important;
+    transition: transform .16s ease, box-shadow .16s ease !important;
 }
 [data-testid="stVerticalBlock"]:has(> .element-container .floating-pane-anchor) button:hover {
-    transform: scale(1.04) !important;
-    box-shadow: 0 12px 32px rgba(37, 99, 235, 0.65) !important;
+    transform: translateY(-2px) scale(1.03) !important;
+    box-shadow: 0 14px 36px rgba(37, 99, 235, 0.55), 0 0 0 4px rgba(56, 189, 248, 0.25) !important;
 }
 [data-testid="stElementToolbar"] button[title*="CSV"],
 [data-testid="stElementToolbar"] button[aria-label*="CSV"],
@@ -13345,7 +13351,7 @@ def render_centered_html_table(
             f'<td>{html_module.escape(str(grand_total_dict.get(col, "")))}</td>'
             for col in cols_list
         )
-        tfoot_html = f'<tfoot><tr class="gt-row">{ft_cells}</tr></tfoot>'
+        tfoot_html = f'<tr class="gt-row">{ft_cells}</tr>'
 
     scroll_thumb = '#94a3b8' if THEME_IS_LIGHT else '#475569'
     scroll_track = '#f1f5f9' if THEME_IS_LIGHT else selected_theme['navy900']
@@ -13455,7 +13461,7 @@ def render_centered_html_table(
     });
   }
 
-  const gtRow = tbl.querySelector("tfoot tr.gt-row");
+  const gtRow = tbl.querySelector("thead tr.gt-row");
   const origGt = gtRow ? Array.from(gtRow.children).map(td => td.textContent) : [];
   const headersTxt = Array.from(tbl.querySelectorAll("thead th")).map(h => h.textContent.replace(/[⇅▲▼]/g,"").trim());
   const denomIdx = headersTxt.findIndex(h => ["Total Trips","Total_Trips","Total Bills","Trips","Overall Trips"].includes(h));
@@ -13519,13 +13525,13 @@ def render_centered_html_table(
   function getVisibleMatrix(){
     const matrix = [];
     matrix.push(headersTxt);
+    if(gtRow){
+      matrix.push(Array.from(gtRow.children).map(td => td.textContent.replace(/\s+/g," ").trim()));
+    }
     tbody.querySelectorAll("tr").forEach(tr => {
       if(tr.style.display === "none") return;
       matrix.push(Array.from(tr.children).map(td => td.textContent.replace(/\s+/g," ").trim()));
     });
-    if(gtRow){
-      matrix.push(Array.from(gtRow.children).map(td => td.textContent.replace(/\s+/g," ").trim()));
-    }
     return matrix;
   }
 
@@ -13579,35 +13585,36 @@ def render_centered_html_table(
         f'<!doctype html><html><head><meta charset="utf-8"><style>'
         f'* {{ box-sizing:border-box; }}'
         f'html, body {{ margin:0; padding:0; background:transparent; font-family:Inter,system-ui,-apple-system,Segoe UI,Arial,sans-serif; }}'
-        f'.tbl-shell {{ border:1.5px solid {pal["border"]}; border-radius:14px; overflow:hidden; background:{pal["row_even"]}; box-shadow:0 12px 32px rgba(15,23,42,0.10); }}'
-        f'.tbl-bar {{ display:flex; align-items:center; justify-content:space-between; gap:10px; padding:9px 14px; background:{bar_bg}; border-bottom:1.5px solid {pal["border"]}; }}'
-        f'.tbl-search {{ flex:1; max-width:420px; padding:7px 12px; border:1.5px solid {pal["border"]}; border-radius:9px; font-size:13px; background:{inp_bg}; color:{pal["text"]}; outline:none; }}'
-        f'.tbl-search:focus {{ border-color:{selected_theme["blue"]}; box-shadow:0 0 0 3px rgba(37,99,235,0.15); }}'
+        f'.tbl-shell {{ border:1px solid rgba(148,163,184,0.28); border-radius:16px; overflow:hidden; background:{pal["row_even"]}; box-shadow:0 14px 36px rgba(15,23,42,0.08); }}'
+        f'.tbl-bar {{ display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 16px; background:{bar_bg}; border-bottom:1px solid rgba(148,163,184,0.22); }}'
+        f'.tbl-search {{ flex:1; max-width:440px; padding:8px 14px; border:1px solid rgba(148,163,184,0.35); border-radius:999px; font-size:13px; background:{inp_bg}; color:{pal["text"]}; outline:none; transition:all .15s; }}'
+        f'.tbl-search:focus {{ border-color:#2563eb; box-shadow:0 0 0 3px rgba(37,99,235,0.14); }}'
         f'.tbl-meta {{ display:flex; align-items:center; gap:8px; font-size:12.5px; font-weight:700; color:{selected_theme["muted"]}; }}'
-        f'.tbl-btn {{ padding:6px 12px; border:1.5px solid {pal["border"]}; border-radius:8px; background:{inp_bg}; color:{pal["text"]}; font-size:12.5px; font-weight:750; cursor:pointer; }}'
-        f'.tbl-btn:hover {{ border-color:{selected_theme["blue"]}; color:{selected_theme["blue"]}; background:rgba(37,99,235,0.06); }}'
+        f'.tbl-btn {{ padding:6px 14px; border:1px solid rgba(148,163,184,0.32); border-radius:999px; background:{inp_bg}; color:{pal["text"]}; font-size:12px; font-weight:700; cursor:pointer; transition:all .15s; }}'
+        f'.tbl-btn:hover {{ border-color:#2563eb; color:#2563eb; background:rgba(37,99,235,0.06); }}'
         f'.tbl-wrap {{ width:100%; height:{actual_h}px; overflow:auto; background:{pal["row_even"]}; scrollbar-color:{scroll_thumb} {scroll_track}; scrollbar-width:thin; }}'
-        f'.tbl-wrap::-webkit-scrollbar {{ width:12px; height:12px; }}'
-        f'.tbl-wrap::-webkit-scrollbar-track {{ background:{scroll_track}; border-radius:8px; }}'
-        f'.tbl-wrap::-webkit-scrollbar-thumb {{ background:{scroll_thumb}; border-radius:8px; border:2px solid {scroll_track}; }}'
-        f'table {{ width:100%; min-width:max-content; border-collapse:separate; border-spacing:0; font-size:13.8px; color:{pal["text"]}; }}'
-        f'thead th {{ position:sticky; top:0; z-index:4; background:linear-gradient(135deg, #0f294a 0%, #1e40af 100%); color:#ffffff; font-weight:800; letter-spacing:0.02em; text-align:center !important; vertical-align:middle !important; padding:13px 15px; border-bottom:2.5px solid #60a5fa; border-right:1px solid rgba(255,255,255,0.15); white-space:nowrap; cursor:pointer; user-select:none; }}'
-        f'thead th:hover {{ filter:brightness(1.12); }}'
-        f'.sort-ico {{ opacity:.65; font-size:11px; margin-left:4px; color:#93c5fd; }}'
+        f'.tbl-wrap::-webkit-scrollbar {{ width:10px; height:10px; }}'
+        f'.tbl-wrap::-webkit-scrollbar-track {{ background:{scroll_track}; }}'
+        f'.tbl-wrap::-webkit-scrollbar-thumb {{ background:{scroll_thumb}; border-radius:999px; border:2px solid {scroll_track}; }}'
+        f'table {{ width:100%; min-width:max-content; border-collapse:separate; border-spacing:0; font-size:13.6px; color:{pal["text"]}; }}'
+        f'thead th {{ position:sticky; top:0; z-index:4; background:linear-gradient(180deg, #1e293b 0%, #0f172a 100%); color:#f8fafc; font-weight:750; font-size:12.8px; letter-spacing:0.03em; text-align:center !important; vertical-align:middle !important; padding:14px 16px; border-bottom:2.5px solid #38bdf8; border-right:1px solid rgba(255,255,255,0.08); white-space:nowrap; cursor:pointer; user-select:none; }}'
+        f'thead th:hover {{ background:linear-gradient(180deg, #334155 0%, #1e293b 100%); }}'
+        f'.sort-ico {{ opacity:.55; font-size:10.5px; margin-left:4px; color:#7dd3fc; }}'
         f'thead th.sorted-asc .sort-ico, thead th.sorted-desc .sort-ico {{ opacity:1; color:#fde047; }}'
-        f'tbody td {{ text-align:center !important; vertical-align:middle !important; padding:11px 15px; border-bottom:1px solid {pal["border"]}; border-right:1px solid {pal["border"]}; white-space:nowrap; }}'
-        f'thead th:first-child, tbody td:first-child, tfoot tr.gt-row td:first-child {{ position:sticky; left:0; z-index:5; border-right:2px solid {pal["border"]}; }}'
-        f'thead th:first-child {{ z-index:7; background:#0f294a; }}'
-        f'tfoot tr.gt-row td:first-child {{ z-index:7; }}'
+        f'tbody td {{ text-align:center !important; vertical-align:middle !important; padding:12px 16px; border-bottom:1px solid rgba(148,163,184,0.18); border-right:1px solid rgba(148,163,184,0.10); white-space:nowrap; transition:background .12s; }}'
+        f'tbody tr:hover td {{ background:rgba(37,99,235,0.06) !important; }}'
+        f'thead th:first-child, tbody td:first-child, thead tr.gt-row td:first-child {{ position:sticky; left:0; z-index:5; border-right:1.5px solid rgba(148,163,184,0.28); }}'
+        f'thead th:first-child {{ z-index:7; background:#0f172a; }}'
+        f'thead tr.gt-row td:first-child {{ z-index:8; }}'
         f'tbody tr:nth-child(odd) td:first-child {{ background:{pal["row_even"]}; }}'
         f'tbody tr:nth-child(even) td:first-child {{ background:{pal["row_odd"]}; }}'
         f'table.tbl-compact thead th {{ padding:4px 8px !important; font-size:11.3px !important; }}'
         f'table.tbl-compact tbody td {{ padding:3px 8px !important; font-size:11.3px !important; line-height:1.2 !important; }}'
-        f'table.tbl-compact tfoot tr.gt-row td {{ padding:5px 8px !important; font-size:11.3px !important; }}'
+        f'table.tbl-compact thead tr.gt-row td {{ top:26px !important; padding:5px 8px !important; font-size:11.3px !important; }}'
         f'td.c-remark {{ text-align:left !important; white-space:normal !important; min-width:240px; max-width:360px; line-height:1.3; font-size:12px; }}'
         f'a.cell-drill {{ display:block; color:inherit; text-decoration:underline dotted; text-underline-offset:2px; font-weight:800; cursor:pointer; }}'
         f'a.cell-drill:hover {{ text-decoration:underline solid; filter:brightness(0.85); }}'
-        f'thead th:last-child, tbody td:last-child, tfoot td:last-child {{ border-right:none; }}'
+        f'thead th:last-child, tbody td:last-child, thead tr.gt-row td:last-child {{ border-right:none; }}'
         f'tbody tr:nth-child(odd) {{ background:{pal["row_even"]}; }}'
         f'tbody tr:nth-child(even) {{ background:{pal["row_odd"]}; }}'
         f'tbody tr:hover td {{ filter:brightness(0.96); }}'
@@ -13616,7 +13623,7 @@ def render_centered_html_table(
         f'tbody tr.sub-row td:first-child {{ background:{"#d6e6ff" if THEME_IS_LIGHT else "#1b3b61"} !important; color:{"#1e3a8a" if THEME_IS_LIGHT else "#93c5fd"} !important; font-weight:900 !important; }}'
         f'tbody tr.gt-inline-row td {{ background:{gt_bg}; color:{gt_fg}; font-weight:900 !important; border-top:2px solid {selected_theme["blue"]}; border-bottom:2px solid {selected_theme["blue"]}; }}'
         f'tbody tr.gt-inline-row td:first-child {{ background:{gt_bg} !important; }}'
-        f'tfoot tr.gt-row td {{ position:sticky; bottom:0; z-index:4; background:{gt_bg} !important; color:{gt_fg} !important; font-weight:900 !important; text-align:center !important; vertical-align:middle !important; padding:10px 12px; border-top:2.5px solid {selected_theme["blue"]}; border-right:1px solid {pal["border"]}; white-space:nowrap; }}'
+        f'thead tr.gt-row td {{ position:sticky; top:47px; z-index:6; background:{gt_bg} !important; color:{gt_fg} !important; font-weight:900 !important; text-align:center !important; vertical-align:middle !important; padding:11px 15px; border-bottom:2.5px solid {selected_theme["blue"]}; border-right:1px solid {pal["border"]}; white-space:nowrap; }}'
         f'</style></head><body>'
         f'<div class="tbl-shell">'
         f'<div class="tbl-bar">'
@@ -13626,7 +13633,7 @@ def render_centered_html_table(
         f'<button class="tbl-btn" id="tblCopyBtn" title="Copy visible table for Excel">📋 Copy</button>'
         f'</div>'
         f'</div>'
-        f'<div class="tbl-wrap"><table id="dynTable"><thead><tr>{headers}</tr></thead><tbody>{"".join(rows_html)}</tbody>{tfoot_html}</table></div>'
+        f'<div class="tbl-wrap"><table id="dynTable"><thead><tr>{headers}</tr>{tfoot_html}</thead><tbody>{"".join(rows_html)}</tbody></table></div>'
         f'</div>'
         f'<script>{js_script}</script>'
         f'</body></html>'
