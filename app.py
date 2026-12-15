@@ -107,22 +107,118 @@ def _apply_center_col_config(data_obj, existing_cfg=None):
             cfg[c] = st.column_config.Column(alignment="center")
     return cfg
 
+def _extract_raw_df_from_obj(data_obj):
+    try:
+        if isinstance(data_obj, pd.DataFrame):
+            return data_obj
+        if hasattr(data_obj, "data") and isinstance(data_obj.data, pd.DataFrame):
+            return data_obj.data
+    except Exception:
+        pass
+    return None
+
+def _build_quick_styled_xlsx_bytes(df_in, sheet_name="Data"):
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="xlsxwriter") as writer:
+        if "write_styled_sheet_to_excel" in globals():
+            write_styled_sheet_to_excel(writer, df_in, sheet_name[:31], sheet_type="generic", preserve_order=True)
+        else:
+            df_in.to_excel(writer, sheet_name=sheet_name[:31], index=False)
+    return buf.getvalue()
+
+st.session_state["_tbl_bar_seq"] = 0
+
 if not getattr(st, "_trackon_center_wrapped", False):
     _orig_st_dataframe = st.dataframe
     _orig_st_data_editor = st.data_editor
 
     def _centered_st_dataframe(data=None, *args, **kwargs):
-        if _COL_CFG_HAS_ALIGNMENT and data is not None:
+        raw_df = _extract_raw_df_from_obj(data)
+        seq = int(st.session_state.get("_tbl_bar_seq", 0)) + 1
+        st.session_state["_tbl_bar_seq"] = seq
+        t_key = str(kwargs.get("key") or f"tbl_{seq}")
+
+        # Apply any saved user edits (bulk or single-cell) to this table
+        edits_store = st.session_state.setdefault("_trackon_table_edits", {})
+        active_df = edits_store.get(t_key, raw_df)
+        is_edited = t_key in edits_store and isinstance(active_df, pd.DataFrame)
+
+        # Render compact top action bar (Formatted XLSX Export + Bulk/Single-Cell Correction)
+        if isinstance(active_df, pd.DataFrame) and len(active_df) > 0 and len(active_df.columns) >= 2:
+            bar_c1, bar_c2, bar_c3 = st.columns([5.5, 1.4, 1.5])
+            with bar_c1:
+                if is_edited:
+                    st.caption(f"✏️ **Edited View Active** ({len(active_df):,} rows) · Click *Edit / Bulk* to reset or download.")
+            with bar_c2:
+                if hasattr(st, "popover"):
+                    with st.popover("📥 Excel (.xlsx)", use_container_width=True):
+                        if st.button("⚡ Generate Formatted .xlsx", key=f"_gen_xl_{t_key}_{seq}", use_container_width=True):
+                            st.session_state[f"_xl_bytes_{t_key}"] = _build_quick_styled_xlsx_bytes(active_df, "Trackon_Table")
+                        if st.session_state.get(f"_xl_bytes_{t_key}"):
+                            st.download_button(
+                                "⬇️ Download .xlsx",
+                                data=st.session_state[f"_xl_bytes_{t_key}"],
+                                file_name=f"Trackon_{re.sub(r'[^A-Za-z0-9_]+', '_', t_key)}.xlsx",
+                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                key=f"_dl_xl_{t_key}_{seq}",
+                                use_container_width=True,
+                                type="primary"
+                            )
+            with bar_c3:
+                if hasattr(st, "popover"):
+                    with st.popover("✏️ Edit / Bulk", use_container_width=True):
+                        st.markdown("**⚡ Bulk Correction**")
+                        b_col = st.selectbox("Column", list(active_df.columns), key=f"_bc_{t_key}_{seq}")
+                        b_find = st.text_input("Find Value (blank = ALL rows)", key=f"_bf_{t_key}_{seq}")
+                        b_repl = st.text_input("New Value", key=f"_br_{t_key}_{seq}")
+                        bc1, bc2 = st.columns(2)
+                        if bc1.button("✅ Apply Bulk", key=f"_ba_{t_key}_{seq}", type="primary", use_container_width=True):
+                            df_mod = active_df.copy()
+                            if b_find.strip() == "":
+                                df_mod[b_col] = b_repl
+                            else:
+                                mask = df_mod[b_col].astype(str).str.strip().str.casefold() == b_find.strip().casefold()
+                                df_mod.loc[mask, b_col] = b_repl
+                            edits_store[t_key] = df_mod
+                            st.session_state.pop(f"_xl_bytes_{t_key}", None)
+                            st.rerun()
+                        if bc2.button("↺ Reset", key=f"_brst_{t_key}_{seq}", use_container_width=True):
+                            edits_store.pop(t_key, None)
+                            st.session_state.pop(f"_xl_bytes_{t_key}", None)
+                            st.rerun()
+                        st.markdown("---")
+                        st.markdown("**📝 Single-Cell Live Editor**")
+                        edited_live = _orig_st_data_editor(
+                            active_df.head(300),
+                            use_container_width=True,
+                            height=300,
+                            key=f"_ed_{t_key}_{seq}"
+                        )
+                        if st.button("💾 Save Cell Edits", key=f"_bsv_{t_key}_{seq}", use_container_width=True):
+                            df_mod = active_df.copy()
+                            df_mod.iloc[:len(edited_live)] = edited_live.values
+                            edits_store[t_key] = df_mod
+                            st.session_state.pop(f"_xl_bytes_{t_key}", None)
+                            st.rerun()
+
+        # Make tables big and spacious across the screen
+        if isinstance(active_df, pd.DataFrame) and len(active_df) > 0:
+            auto_h = min(680, max(260, (len(active_df) + 1) * 38 + 26))
+            if "height" not in kwargs or (isinstance(kwargs.get("height"), int) and kwargs["height"] < 460):
+                kwargs["height"] = max(auto_h, kwargs.get("height") or 0)
+
+        render_obj = active_df if is_edited else data
+        if _COL_CFG_HAS_ALIGNMENT and render_obj is not None:
             orig_cc = kwargs.get("column_config")
             try:
-                kwargs["column_config"] = _apply_center_col_config(data, orig_cc)
-                return _orig_st_dataframe(data, *args, **kwargs)
+                kwargs["column_config"] = _apply_center_col_config(render_obj, orig_cc)
+                return _orig_st_dataframe(render_obj, *args, **kwargs)
             except TypeError:
                 if orig_cc is None:
                     kwargs.pop("column_config", None)
                 else:
                     kwargs["column_config"] = orig_cc
-        return _orig_st_dataframe(data, *args, **kwargs)
+        return _orig_st_dataframe(render_obj, *args, **kwargs)
 
     def _centered_st_data_editor(data, *args, **kwargs):
         if _COL_CFG_HAS_ALIGNMENT and data is not None:
@@ -267,7 +363,7 @@ theme_css = """
     [data-testid="stMainBlockContainer"], .block-container {
         padding-top: 2.1rem;
         padding-bottom: 3rem;
-        max-width: 1600px;
+        max-width: 100% !important; padding-left: 1rem !important; padding-right: 1rem !important;
     }
     [data-testid="stSidebar"] {
         background: linear-gradient(180deg, var(--sidebar-1) 0%, var(--sidebar-2) 100%);
@@ -403,7 +499,7 @@ if selected_theme_name == "🤍 Bright Executive":
         color: #172033;
     }
     [data-testid="stHeader"] { background: transparent !important; }
-    [data-testid="stMainBlockContainer"], .block-container { max-width:1560px; padding-top:1.15rem; padding-bottom:3rem; }
+    [data-testid="stMainBlockContainer"], .block-container { max-width:100% !important; padding-left:1rem !important; padding-right:1rem !important; padding-top:1.15rem; padding-bottom:3rem; }
     [data-testid="stSidebar"] { background:linear-gradient(180deg,#fff 0%,#f5f8fc 100%); border-right:1px solid rgba(51,65,85,.14); }
     [data-testid="stSidebar"] h1, [data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3, [data-testid="stSidebar"] h4 { font-size:1rem !important; letter-spacing:-.01em; }
     [data-testid="stSidebar"] [data-testid="stMarkdownContainer"], [data-testid="stSidebar"] p, [data-testid="stSidebar"] label,
@@ -4312,7 +4408,7 @@ def render_summary_with_raw_drilldown(summary, raw, title, raw_kind, key, match_
     if compact.empty:
         st.info('No matching raw rows were found for the selected summary line.')
         return
-    render_centered_html_table(compact, height=380)
+    render_centered_html_table(compact, height=580)
     buffer = io.BytesIO()
     with pd.ExcelWriter(buffer, engine='xlsxwriter') as writer:
         write_styled_sheet_to_excel(writer, compact, 'Focused_Raw_Data', sheet_type=raw_kind)
@@ -4348,7 +4444,7 @@ def add_total_row_cpk_df(df):
     if 'Overall Util %' in df_c.columns: tot_dict['Overall Util %'] = tot_util
     if 'Route Pair' in df_c.columns: tot_dict['Route Pair'] = 'TOTAL'
     
-    df_out = pd.concat([df_c, pd.DataFrame([tot_dict])], ignore_index=True)
+    df_out = pd.concat([pd.DataFrame([tot_dict]), df_c], ignore_index=True)
     for col in ['Overall CPK', 'Total Trip Cost']:
         if col in df_out.columns:
             df_out[col] = df_out[col].apply(lambda x: f"₹{x:.2f}" if isinstance(x, (int, float)) else x)
@@ -6507,9 +6603,6 @@ def load_dashboard_data(page):
         ]:
             if _df_k in data and isinstance(data[_df_k], pd.DataFrame) and not data[_df_k].empty:
                 data[_df_k] = apply_custom_branch_ro_overrides_live(data[_df_k], _b_c, _r_c, 'Zone')
-        page_cache[page_cache_key] = data
-        while len(page_cache) > 10:
-            page_cache.pop(next(iter(page_cache)))
         return data
     except Exception as exc:
         logging.exception("Cannot read dashboard workbook")
@@ -6571,15 +6664,80 @@ if not data and choice not in ["🎯 My Task & Focus Hub", "🤖 AI Analyst & Le
     st.warning("No processed data for this page. Admin must upload the relevant files and process data.")
     st.stop()
 
-st.markdown(f"""
-<div class="app-topline">
-  <div>
-    <div class="app-eyebrow">Trackon • Fleet Operations</div>
-    <div class="app-brandline">Command Center <span class="app-subline">Network performance at a glance</span></div>
-  </div>
-  <div class="app-chip">{html_module.escape(selected_theme_name)} &nbsp;·&nbsp; {html_module.escape(choice)}</div>
-</div>
-""", unsafe_allow_html=True)
+_tb_c1, _tb_c2, _tb_c3 = st.columns([6.4, 1.8, 1.6])
+with _tb_c1:
+    st.markdown(f"""
+    <div class="app-topline" style="margin:0;">
+      <div>
+        <div class="app-eyebrow">Trackon • Fleet Operations</div>
+        <div class="app-brandline">Command Center <span class="app-subline">Full-Screen Pro View</span></div>
+      </div>
+      <div class="app-chip">{html_module.escape(selected_theme_name)} &nbsp;·&nbsp; {html_module.escape(choice)}</div>
+    </div>
+    """, unsafe_allow_html=True)
+with _tb_c2:
+    _is_hidden_sb = st.session_state.get("trackon_hide_sidebar", False)
+    st.markdown('<div class="floating-pane-anchor"></div>', unsafe_allow_html=True)
+    _sb_lbl = "☰  SHOW LEFT PANE" if _is_hidden_sb else "⛶  HIDE LEFT PANE (FULL SCREEN)"
+    if st.button(_sb_lbl, key="toggle_left_pane_btn", use_container_width=True, type="primary"):
+        st.session_state["trackon_hide_sidebar"] = not _is_hidden_sb
+        st.rerun()
+with _tb_c3:
+    _is_lean = st.session_state.get("trackon_lean_mode", True)
+    _lean_lbl = "🧹 Lean View: ON" if _is_lean else "📊 Show All Cards"
+    if st.button(_lean_lbl, key="toggle_lean_mode_btn", use_container_width=True):
+        st.session_state["trackon_lean_mode"] = not _is_lean
+        st.rerun()
+
+_extra_ui_css = """
+<style>
+[data-testid="stToolbar"] { display: none !important; }
+[data-testid="stVerticalBlock"]:has(> .element-container .floating-pane-anchor) {
+    position: fixed !important;
+    bottom: 16px !important;
+    left: 50% !important;
+    transform: translateX(-50%) !important;
+    z-index: 999999 !important;
+    width: auto !important;
+    min-width: 260px !important;
+    background: transparent !important;
+    pointer-events: auto !important;
+}
+[data-testid="stVerticalBlock"]:has(> .element-container .floating-pane-anchor) button,
+[data-testid="stVerticalBlock"]:has(> .element-container .floating-pane-anchor) button * {
+    color: #ffffff !important;
+}
+[data-testid="stVerticalBlock"]:has(> .element-container .floating-pane-anchor) button {
+    background: linear-gradient(135deg, #0f172a 0%, #1d4ed8 55%, #0284c7 100%) !important;
+    font-size: 14px !important;
+    font-weight: 800 !important;
+    letter-spacing: 0.05em !important;
+    padding: 10px 28px !important;
+    min-height: 44px !important;
+    border-radius: 999px !important;
+    border: 1.5px solid rgba(147, 197, 253, 0.75) !important;
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.40), 0 0 0 3px rgba(37, 99, 235, 0.18) !important;
+    backdrop-filter: blur(8px) !important;
+    transition: transform .16s ease, box-shadow .16s ease !important;
+}
+[data-testid="stVerticalBlock"]:has(> .element-container .floating-pane-anchor) button:hover {
+    transform: translateY(-2px) scale(1.03) !important;
+    box-shadow: 0 14px 36px rgba(37, 99, 235, 0.55), 0 0 0 4px rgba(56, 189, 248, 0.25) !important;
+}
+[data-testid="stElementToolbar"] button[title*="CSV"],
+[data-testid="stElementToolbar"] button[aria-label*="CSV"],
+[data-testid="stElementToolbar"] button[title*="Download"] { display: none !important; }
+"""
+if st.session_state.get("trackon_hide_sidebar", False):
+    _extra_ui_css += """
+[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"] { display: none !important; }
+"""
+if st.session_state.get("trackon_lean_mode", True):
+    _extra_ui_css += """
+.outcome-grid { display: none !important; }
+"""
+_extra_ui_css += "</style>"
+st.markdown(_extra_ui_css, unsafe_allow_html=True)
 
 def _default_admin_tasks_store():
     return {"seq": 1, "active_focus_id": "", "bonus_bank": {}, "shifts": {}, "parking_lot": [], "tasks": []}
@@ -12966,7 +13124,7 @@ def _compute_grand_total_row(df_in):
 
 def render_centered_html_table(
     df_in,
-    height=500,
+    height=640,
     num_cols=None,
     bold_cols=None,
     pill_cols=None,
@@ -13193,7 +13351,7 @@ def render_centered_html_table(
             f'<td>{html_module.escape(str(grand_total_dict.get(col, "")))}</td>'
             for col in cols_list
         )
-        tfoot_html = f'<tfoot><tr class="gt-row">{ft_cells}</tr></tfoot>'
+        tfoot_html = f'<tr class="gt-row">{ft_cells}</tr>'
 
     scroll_thumb = '#94a3b8' if THEME_IS_LIGHT else '#475569'
     scroll_track = '#f1f5f9' if THEME_IS_LIGHT else selected_theme['navy900']
@@ -13202,11 +13360,51 @@ def render_centered_html_table(
     bar_bg = '#f8fafc' if THEME_IS_LIGHT else selected_theme['card2']
     inp_bg = '#ffffff' if THEME_IS_LIGHT else selected_theme['navy900']
 
-    extra_rows_h = 44 if grand_total_dict else 0
-    actual_h = min(int(height), max(165, len(df_view) * 38 + 60 + extra_rows_h))
+    safe_csv_name = re.sub(r'[^A-Za-z0-9_.-]+', '_', str(csv_filename or 'trackon_table.csv'))
+    # Enforce big, spacious full-screen table height (min 740px when data has enough rows)
+    eff_max_h = max(int(height or 740), 740)
+    extra_rows_h = 52 if grand_total_dict else 0
+    actual_h = min(eff_max_h, max(260, len(df_view) * 46 + 72 + extra_rows_h))
+
+    # Add Formatted Excel (.xlsx) & Live Edit/Bulk bar right above every HTML table
+    _h_seq = int(st.session_state.get("_html_tbl_seq", 0)) + 1
+    st.session_state["_html_tbl_seq"] = _h_seq
+    _h_key = f"htbl_{_h_seq}_{len(df_in)}_{len(cols_list)}"
+    _hb1, _hb2, _hb3 = st.columns([6.2, 1.4, 1.4])
+    with _hb2:
+        if hasattr(st, "popover"):
+            with st.popover("📥 Excel (.xlsx)", use_container_width=True):
+                if st.button("⚡ Generate Formatted .xlsx", key=f"_hgen_{_h_key}", use_container_width=True):
+                    st.session_state[f"_hxl_{_h_key}"] = _build_quick_styled_xlsx_bytes(df_in, "Trackon_Report")
+                if st.session_state.get(f"_hxl_{_h_key}"):
+                    st.download_button(
+                        "⬇️ Download .xlsx",
+                        data=st.session_state[f"_hxl_{_h_key}"],
+                        file_name=(safe_csv_name[:-4] if safe_csv_name.lower().endswith(".csv") else safe_csv_name) + ".xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        key=f"_hdl_{_h_key}",
+                        use_container_width=True,
+                        type="primary"
+                    )
+    with _hb3:
+        if hasattr(st, "popover"):
+            with st.popover("✏️ Edit / Bulk", use_container_width=True):
+                _ed_key = f"_hed_df_{_h_key}"
+                _cur_ed = st.session_state.get(_ed_key, df_in)
+                _ec = st.selectbox("Column", list(_cur_ed.columns), key=f"_hbc_{_h_key}")
+                _ef = st.text_input("Find (blank = ALL)", key=f"_hbf_{_h_key}")
+                _er = st.text_input("Replace With", key=f"_hbr_{_h_key}")
+                if st.button("✅ Apply & Export .xlsx", key=f"_hba_{_h_key}", type="primary", use_container_width=True):
+                    _m_df = _cur_ed.copy()
+                    if _ef.strip() == "":
+                        _m_df[_ec] = _er
+                    else:
+                        _m_df.loc[_m_df[_ec].astype(str).str.strip().str.casefold() == _ef.strip().casefold(), _ec] = _er
+                    st.session_state[_ed_key] = _m_df
+                    st.session_state[f"_hxl_{_h_key}"] = _build_quick_styled_xlsx_bytes(_m_df, "Edited_Report")
+                    st.success("Applied! Click Download .xlsx in Excel button.")
     total_all_rows = len(df_in)
     shown_cnt = len(df_view)
-    safe_csv_name = re.sub(r'[^A-Za-z0-9_.-]+', '_', str(csv_filename or 'trackon_table.csv'))
 
     js_script = r"""
 (function(){
@@ -13263,7 +13461,7 @@ def render_centered_html_table(
     });
   }
 
-  const gtRow = tbl.querySelector("tfoot tr.gt-row");
+  const gtRow = tbl.querySelector("thead tr.gt-row");
   const origGt = gtRow ? Array.from(gtRow.children).map(td => td.textContent) : [];
   const headersTxt = Array.from(tbl.querySelectorAll("thead th")).map(h => h.textContent.replace(/[⇅▲▼]/g,"").trim());
   const denomIdx = headersTxt.findIndex(h => ["Total Trips","Total_Trips","Total Bills","Trips","Overall Trips"].includes(h));
@@ -13327,13 +13525,13 @@ def render_centered_html_table(
   function getVisibleMatrix(){
     const matrix = [];
     matrix.push(headersTxt);
+    if(gtRow){
+      matrix.push(Array.from(gtRow.children).map(td => td.textContent.replace(/\s+/g," ").trim()));
+    }
     tbody.querySelectorAll("tr").forEach(tr => {
       if(tr.style.display === "none") return;
       matrix.push(Array.from(tr.children).map(td => td.textContent.replace(/\s+/g," ").trim()));
     });
-    if(gtRow){
-      matrix.push(Array.from(gtRow.children).map(td => td.textContent.replace(/\s+/g," ").trim()));
-    }
     return matrix;
   }
 
@@ -13387,35 +13585,36 @@ def render_centered_html_table(
         f'<!doctype html><html><head><meta charset="utf-8"><style>'
         f'* {{ box-sizing:border-box; }}'
         f'html, body {{ margin:0; padding:0; background:transparent; font-family:Inter,system-ui,-apple-system,Segoe UI,Arial,sans-serif; }}'
-        f'.tbl-shell {{ border:1px solid {pal["border"]}; border-radius:12px; overflow:hidden; background:{pal["row_even"]}; }}'
-        f'.tbl-bar {{ display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 10px; background:{bar_bg}; border-bottom:1px solid {pal["border"]}; }}'
-        f'.tbl-search {{ flex:1; max-width:340px; padding:5px 10px; border:1px solid {pal["border"]}; border-radius:8px; font-size:12px; background:{inp_bg}; color:{pal["text"]}; outline:none; }}'
-        f'.tbl-search:focus {{ border-color:{selected_theme["blue"]}; }}'
-        f'.tbl-meta {{ display:flex; align-items:center; gap:6px; font-size:11.5px; font-weight:650; color:{selected_theme["muted"]}; }}'
-        f'.tbl-btn {{ padding:4px 9px; border:1px solid {pal["border"]}; border-radius:7px; background:{inp_bg}; color:{pal["text"]}; font-size:11.5px; font-weight:700; cursor:pointer; }}'
-        f'.tbl-btn:hover {{ border-color:{selected_theme["blue"]}; color:{selected_theme["blue"]}; }}'
+        f'.tbl-shell {{ border:1px solid rgba(148,163,184,0.28); border-radius:16px; overflow:hidden; background:{pal["row_even"]}; box-shadow:0 14px 36px rgba(15,23,42,0.08); }}'
+        f'.tbl-bar {{ display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 16px; background:{bar_bg}; border-bottom:1px solid rgba(148,163,184,0.22); }}'
+        f'.tbl-search {{ flex:1; max-width:440px; padding:8px 14px; border:1px solid rgba(148,163,184,0.35); border-radius:999px; font-size:13px; background:{inp_bg}; color:{pal["text"]}; outline:none; transition:all .15s; }}'
+        f'.tbl-search:focus {{ border-color:#2563eb; box-shadow:0 0 0 3px rgba(37,99,235,0.14); }}'
+        f'.tbl-meta {{ display:flex; align-items:center; gap:8px; font-size:12.5px; font-weight:700; color:{selected_theme["muted"]}; }}'
+        f'.tbl-btn {{ padding:6px 14px; border:1px solid rgba(148,163,184,0.32); border-radius:999px; background:{inp_bg}; color:{pal["text"]}; font-size:12px; font-weight:700; cursor:pointer; transition:all .15s; }}'
+        f'.tbl-btn:hover {{ border-color:#2563eb; color:#2563eb; background:rgba(37,99,235,0.06); }}'
         f'.tbl-wrap {{ width:100%; height:{actual_h}px; overflow:auto; background:{pal["row_even"]}; scrollbar-color:{scroll_thumb} {scroll_track}; scrollbar-width:thin; }}'
         f'.tbl-wrap::-webkit-scrollbar {{ width:10px; height:10px; }}'
-        f'.tbl-wrap::-webkit-scrollbar-track {{ background:{scroll_track}; border-radius:8px; }}'
-        f'.tbl-wrap::-webkit-scrollbar-thumb {{ background:{scroll_thumb}; border-radius:8px; border:2px solid {scroll_track}; }}'
-        f'table {{ width:100%; min-width:max-content; border-collapse:separate; border-spacing:0; font-size:12.8px; color:{pal["text"]}; }}'
-        f'thead th {{ position:sticky; top:0; z-index:4; background:{pal["header_bg"]}; color:{pal["header_text"]}; font-weight:800; text-align:center !important; vertical-align:middle !important; padding:10px 12px; border-bottom:2px solid {pal["border"]}; border-right:1px solid {pal["border"]}; white-space:nowrap; cursor:pointer; user-select:none; }}'
-        f'thead th:hover {{ filter:brightness(0.95); }}'
-        f'.sort-ico {{ opacity:.45; font-size:10px; margin-left:3px; }}'
-        f'thead th.sorted-asc .sort-ico, thead th.sorted-desc .sort-ico {{ opacity:1; color:{selected_theme["blue"]}; }}'
-        f'tbody td {{ text-align:center !important; vertical-align:middle !important; padding:8px 12px; border-bottom:1px solid {pal["border"]}; border-right:1px solid {pal["border"]}; white-space:nowrap; }}'
-        f'thead th:first-child, tbody td:first-child, tfoot tr.gt-row td:first-child {{ position:sticky; left:0; z-index:5; border-right:2px solid {pal["border"]}; }}'
-        f'thead th:first-child {{ z-index:7; background:{pal["header_bg"]}; }}'
-        f'tfoot tr.gt-row td:first-child {{ z-index:7; }}'
+        f'.tbl-wrap::-webkit-scrollbar-track {{ background:{scroll_track}; }}'
+        f'.tbl-wrap::-webkit-scrollbar-thumb {{ background:{scroll_thumb}; border-radius:999px; border:2px solid {scroll_track}; }}'
+        f'table {{ width:100%; min-width:max-content; border-collapse:separate; border-spacing:0; font-size:13.6px; color:{pal["text"]}; }}'
+        f'thead th {{ position:sticky; top:0; z-index:4; background:linear-gradient(180deg, #1e293b 0%, #0f172a 100%); color:#f8fafc; font-weight:750; font-size:12.8px; letter-spacing:0.03em; text-align:center !important; vertical-align:middle !important; padding:14px 16px; border-bottom:2.5px solid #38bdf8; border-right:1px solid rgba(255,255,255,0.08); white-space:nowrap; cursor:pointer; user-select:none; }}'
+        f'thead th:hover {{ background:linear-gradient(180deg, #334155 0%, #1e293b 100%); }}'
+        f'.sort-ico {{ opacity:.55; font-size:10.5px; margin-left:4px; color:#7dd3fc; }}'
+        f'thead th.sorted-asc .sort-ico, thead th.sorted-desc .sort-ico {{ opacity:1; color:#fde047; }}'
+        f'tbody td {{ text-align:center !important; vertical-align:middle !important; padding:12px 16px; border-bottom:1px solid rgba(148,163,184,0.18); border-right:1px solid rgba(148,163,184,0.10); white-space:nowrap; transition:background .12s; }}'
+        f'tbody tr:hover td {{ background:rgba(37,99,235,0.06) !important; }}'
+        f'thead th:first-child, tbody td:first-child, thead tr.gt-row td:first-child {{ position:sticky; left:0; z-index:5; border-right:1.5px solid rgba(148,163,184,0.28); }}'
+        f'thead th:first-child {{ z-index:7; background:#0f172a; }}'
+        f'thead tr.gt-row td:first-child {{ z-index:8; }}'
         f'tbody tr:nth-child(odd) td:first-child {{ background:{pal["row_even"]}; }}'
         f'tbody tr:nth-child(even) td:first-child {{ background:{pal["row_odd"]}; }}'
         f'table.tbl-compact thead th {{ padding:4px 8px !important; font-size:11.3px !important; }}'
         f'table.tbl-compact tbody td {{ padding:3px 8px !important; font-size:11.3px !important; line-height:1.2 !important; }}'
-        f'table.tbl-compact tfoot tr.gt-row td {{ padding:5px 8px !important; font-size:11.3px !important; }}'
+        f'table.tbl-compact thead tr.gt-row td {{ top:26px !important; padding:5px 8px !important; font-size:11.3px !important; }}'
         f'td.c-remark {{ text-align:left !important; white-space:normal !important; min-width:240px; max-width:360px; line-height:1.3; font-size:12px; }}'
         f'a.cell-drill {{ display:block; color:inherit; text-decoration:underline dotted; text-underline-offset:2px; font-weight:800; cursor:pointer; }}'
         f'a.cell-drill:hover {{ text-decoration:underline solid; filter:brightness(0.85); }}'
-        f'thead th:last-child, tbody td:last-child, tfoot td:last-child {{ border-right:none; }}'
+        f'thead th:last-child, tbody td:last-child, thead tr.gt-row td:last-child {{ border-right:none; }}'
         f'tbody tr:nth-child(odd) {{ background:{pal["row_even"]}; }}'
         f'tbody tr:nth-child(even) {{ background:{pal["row_odd"]}; }}'
         f'tbody tr:hover td {{ filter:brightness(0.96); }}'
@@ -13424,7 +13623,7 @@ def render_centered_html_table(
         f'tbody tr.sub-row td:first-child {{ background:{"#d6e6ff" if THEME_IS_LIGHT else "#1b3b61"} !important; color:{"#1e3a8a" if THEME_IS_LIGHT else "#93c5fd"} !important; font-weight:900 !important; }}'
         f'tbody tr.gt-inline-row td {{ background:{gt_bg}; color:{gt_fg}; font-weight:900 !important; border-top:2px solid {selected_theme["blue"]}; border-bottom:2px solid {selected_theme["blue"]}; }}'
         f'tbody tr.gt-inline-row td:first-child {{ background:{gt_bg} !important; }}'
-        f'tfoot tr.gt-row td {{ position:sticky; bottom:0; z-index:4; background:{gt_bg} !important; color:{gt_fg} !important; font-weight:900 !important; text-align:center !important; vertical-align:middle !important; padding:10px 12px; border-top:2.5px solid {selected_theme["blue"]}; border-right:1px solid {pal["border"]}; white-space:nowrap; }}'
+        f'thead tr.gt-row td {{ position:sticky; top:47px; z-index:6; background:{gt_bg} !important; color:{gt_fg} !important; font-weight:900 !important; text-align:center !important; vertical-align:middle !important; padding:11px 15px; border-bottom:2.5px solid {selected_theme["blue"]}; border-right:1px solid {pal["border"]}; white-space:nowrap; }}'
         f'</style></head><body>'
         f'<div class="tbl-shell">'
         f'<div class="tbl-bar">'
@@ -13432,9 +13631,9 @@ def render_centered_html_table(
         f'<div class="tbl-meta"><span id="tblCount">Showing {shown_cnt:,} of {total_all_rows:,}</span>'
         f'<button class="tbl-btn" id="tblCompactBtn" title="Toggle Compact / Normal row height">⊟ Compact</button>'
         f'<button class="tbl-btn" id="tblCopyBtn" title="Copy visible table for Excel">📋 Copy</button>'
-        f'<button class="tbl-btn" id="tblCsvBtn" title="Download visible filtered rows">📥 CSV</button></div>'
         f'</div>'
-        f'<div class="tbl-wrap"><table id="dynTable"><thead><tr>{headers}</tr></thead><tbody>{"".join(rows_html)}</tbody>{tfoot_html}</table></div>'
+        f'</div>'
+        f'<div class="tbl-wrap"><table id="dynTable"><thead><tr>{headers}</tr>{tfoot_html}</thead><tbody>{"".join(rows_html)}</tbody></table></div>'
         f'</div>'
         f'<script>{js_script}</script>'
         f'</body></html>'
